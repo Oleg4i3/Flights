@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { FLIGHT_TECHNIQUES } from './atlas/atlasData';
+import { classifyStrokePhase } from './atlas/kinematics';
 import type {
   CameraPreset,
   FlightModeOption,
@@ -63,6 +64,7 @@ export default function App() {
     setIsPlaying(false);
     setManualPhase(phase);
     setLivePhase(phase);
+    setLivePhaseKind(classifyStrokePhase(phase));
     setScrubTrigger((n) => n + 1);
   };
 

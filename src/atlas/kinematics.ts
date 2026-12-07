@@ -99,12 +99,12 @@ export function getWingPose(
 
   switch (specimenId) {
     case 'passer': {
-      // Rounded-wing passerine: smooth downstroke, gradual elbow/wrist fold & feather louvres on upstroke
+      // Rounded-wing passerine: smooth downstroke, clear elbow/wrist tuck & feather louvres on upstroke
       const flap = Math.cos(theta); // +1 top -> -1 bottom -> +1 top
       pose.foreFlap = flap * 0.72;
       pose.foreSweep = Math.sin(theta) * 0.22;
       pose.forePitch = lerp(-0.18, 0.52, upBlend);
-      pose.foreFold = Math.pow(upEnv, 1.05) * 0.62;
+      pose.foreFold = Math.pow(upEnv, 0.95) * 0.78;
       pose.featherGap = Math.pow(upEnv, 0.95) * 0.85;
       pose.camber = lerp(0.45, 0.05, upBlend);
       pose.wingTwist = lerp(-0.18, 0.22, upBlend);
@@ -116,13 +116,13 @@ export function getWingPose(
     }
 
     case 'columba': {
-      // Pointed-wing pigeon: smoother twist & partial upstroke extension supporting weight
+      // Pointed-wing pigeon: visible carpal/elbow flex on upstroke while preserving partial outer lift
       const flap = Math.cos(theta);
       pose.foreFlap = flap * 0.75;
       pose.foreSweep = Math.sin(theta) * 0.26;
       pose.forePitch = lerp(-0.22, 0.28, upBlend);
-      pose.foreFold = upEnv * 0.24;
-      pose.featherGap = upEnv * 0.25;
+      pose.foreFold = Math.pow(upEnv, 0.95) * 0.52;
+      pose.featherGap = upEnv * 0.35;
       pose.camber = lerp(0.42, 0.18, upBlend);
       pose.wingTwist = lerp(-0.16, 0.14, upBlend);
       pose.spanBend = Math.sin(theta) * 0.12;
@@ -170,23 +170,23 @@ export function getWingPose(
 
     case 'bat': {
       // Membrane over 4 digits (II-V), free thumb:
-      // Smooth continuous transition between downstroke dome and mode-dependent upstroke
+      // Clear continuous elbow/wrist flex & extension between downstroke dome and mode-dependent upstroke
       const flap = Math.cos(theta);
       const highSpeed = mode === 'alt';
       pose.foreFlap = flap * 0.68;
-      pose.foreSweep = Math.sin(theta) * (highSpeed ? 0.24 : 0.45);
+      pose.foreSweep = Math.sin(theta) * (highSpeed ? 0.24 : 0.42);
       if (!highSpeed) {
-        // Low speed: LEV + inverted supinated wing on upstroke supporting weight
-        pose.forePitch = lerp(-0.24, 0.88, upBlend);
-        pose.foreFold = 0.04 + upEnv * 0.16;
+        // Low speed: LEV + inverted supinated wing on upstroke supporting weight + elbow/wrist tuck
+        pose.forePitch = lerp(-0.24, 0.86, upBlend);
+        pose.foreFold = 0.06 + upEnv * 0.42;
         pose.camber = lerp(0.68, 0.24, upBlend);
         pose.wingTwist = lerp(-0.18, 0.28, upBlend);
         pose.spanBend = Math.sin(theta) * 0.16;
         pose.liftShare = lerp(0.8, 0.32, upBlend);
       } else {
-        // High speed: handwing negative lift & wrist tuck on upstroke, armwing positive
+        // High speed: handwing negative lift & strong wrist/elbow fold on upstroke, armwing positive
         pose.forePitch = lerp(-0.26, 0.34, upBlend);
-        pose.foreFold = 0.04 + upEnv * 0.3;
+        pose.foreFold = 0.06 + upEnv * 0.62;
         pose.camber = lerp(0.62, -0.22, upBlend);
         pose.wingTwist = lerp(-0.14, -0.32, upBlend);
         pose.spanBend = Math.sin(theta) * 0.14;
@@ -358,17 +358,19 @@ export function getWingPose(
     }
 
     case 'locust': {
-      // Tegmina active with modest flap; pleated hindwing fan smoothly forms umbrella camber on downstroke
+      // Real Orthoptera kinematics: hindwing LEADS forewing (+0.42 rad) and fans rearward (-Z),
+      // while forewing tegmina sweep gently forward (+Z) with strict non-collision clearance!
       const flap = Math.cos(theta);
-      const hindUpBlend = smoothUpBlend(theta - 0.35, 4.0);
-      const hindUpEnv = smoothPos(-Math.sin(theta - 0.35), 0.12);
-      pose.foreFlap = flap * 0.46;
-      pose.foreSweep = Math.sin(theta) * 0.14;
-      pose.forePitch = lerp(-0.18, 0.24, upBlend);
-      pose.hindFlap = Math.cos(theta - 0.35) * 0.64;
-      pose.hindSweep = Math.sin(theta - 0.35) * 0.16;
-      pose.hindPitch = lerp(-0.2, 0.22, hindUpBlend);
-      pose.hindFold = hindUpEnv * 0.28;
+      const hindTheta = theta + 0.42;
+      const hindUpBlend = smoothUpBlend(hindTheta, 4.0);
+      const hindUpEnv = smoothPos(-Math.sin(hindTheta), 0.12);
+      pose.foreFlap = flap * 0.44;
+      pose.foreSweep = -0.18 + Math.sin(theta) * 0.08;
+      pose.forePitch = lerp(-0.16, 0.22, upBlend);
+      pose.hindFlap = Math.cos(hindTheta) * 0.56;
+      pose.hindSweep = 0.08 + Math.sin(hindTheta) * 0.08;
+      pose.hindPitch = lerp(-0.18, 0.2, hindUpBlend);
+      pose.hindFold = hindUpEnv * 0.26;
       pose.camber = lerp(0.76, 0.06, hindUpBlend); // Smooth umbrella camber on downstroke
       pose.wingTwist = lerp(-0.12, 0.14, upBlend);
       pose.spanBend = Math.sin(theta) * 0.1;

@@ -42,12 +42,30 @@ test('hummingbird keeps elbow/wrist unbent, morphs wing profile, and produces ~7
   assert.ok(hawk.camber > 0.3 && Math.abs(hawk.wingTwist) > 0.2 && Math.abs(hawk.spanBend) > 0.15);
 });
 
-test('bat flight modes differentiate low-speed supination vs high-speed negative handwing camber', () => {
+test('bat flight modes differentiate low-speed supination vs high-speed negative handwing camber and flex joints', () => {
+  const lowDown = getWingPose('bat', 0.25, 'default');
   const lowUp = getWingPose('bat', 0.75, 'default');
   const highUp = getWingPose('bat', 0.75, 'alt');
   assert.ok(lowUp.forePitch > highUp.forePitch);
   assert.ok(lowUp.camber > 0);
   assert.ok(highUp.camber < 0);
+  assert.ok(lowUp.foreFold > 0.35 && lowUp.foreFold > lowDown.foreFold + 0.2);
+  assert.ok(highUp.foreFold > 0.5);
+});
+
+test('birds flex wing joints on upstroke while locust keeps forewing forward of hindwing', () => {
+  for (const id of ['passer', 'columba'] as const) {
+    const down = getWingPose(id, 0.2);
+    const up = getWingPose(id, 0.75);
+    assert.ok(down.foreFold < 0.1, `${id} should extend on downstroke`);
+    assert.ok(up.foreFold > 0.4, `${id} should visibly flex wrist/elbow on upstroke`);
+  }
+
+  for (let i = 0; i < 120; i++) {
+    const loc = getWingPose('locust', i / 120);
+    // Negative foreSweep keeps tegmina swept forward (+Z) ahead of positive hindSweep fan (-Z)
+    assert.ok(loc.foreSweep < loc.hindSweep - 0.05, `Locust wing sweep collision risk at i=${i}`);
+  }
 });
 
 test('dragonfly switches between counter-phase and in-phase acceleration', () => {

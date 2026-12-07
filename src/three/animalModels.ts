@@ -14,6 +14,17 @@ export interface MorphWingHandle {
   bendAmp: number;
 }
 
+export interface BatWingHandle {
+  sideSign: 1 | -1;
+  memGeo: THREE.BufferGeometry;
+  humerusMesh: THREE.Mesh;
+  radiusMesh: THREE.Mesh;
+  elbowJoint: THREE.Mesh;
+  wristJoint: THREE.Mesh;
+  thumbMesh: THREE.Mesh;
+  fingerMeshes: THREE.Mesh[];
+}
+
 export interface AnimalRig {
   root: THREE.Group;
   bodyGroup: THREE.Group;
@@ -34,6 +45,7 @@ export interface AnimalRig {
   fanPleatsLeft: THREE.Group[];
   fanPleatsRight: THREE.Group[];
   morphWings: MorphWingHandle[];
+  batWings: BatWingHandle[];
   wingtipMarkerLeft: THREE.Mesh;
   wingtipMarkerRight: THREE.Mesh;
   vortexRingLeft: THREE.Mesh;
@@ -427,6 +439,288 @@ function createButterflyTexture(
 }
 
 /**
+ * Generates layered covert & remige plumage CanvasTexture for bird wings
+ * so inner armwing and outer handwing match seamlessly.
+ */
+function createBirdWingTexture(
+  isPigeon: boolean,
+  textures: THREE.Texture[],
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createLinearGradient(0, 0, 0, 256);
+    if (isPigeon) {
+      grad.addColorStop(0, '#94a3b8');
+      grad.addColorStop(0.55, '#64748b');
+      grad.addColorStop(1, '#475569');
+    } else {
+      grad.addColorStop(0, '#8b5e3c');
+      grad.addColorStop(0.58, '#6e472b');
+      grad.addColorStop(1, '#4b301c');
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 256, 256);
+
+    // Overlapping scalloped covert rows
+    ctx.fillStyle = isPigeon ? 'rgba(51, 65, 85, 0.35)' : 'rgba(67, 42, 26, 0.35)';
+    for (let row = 0; row < 3; row++) {
+      const y = 62 + row * 56;
+      for (let x = -12; x < 270; x += 32) {
+        ctx.beginPath();
+        ctx.arc(x + (row % 2) * 16, y, 18, 0, Math.PI);
+        ctx.fill();
+      }
+    }
+
+    // Crisp characteristic wingbar (pale buff on sparrow, slate-black double bar on rock pigeon)
+    ctx.fillStyle = isPigeon ? 'rgba(30, 41, 59, 0.72)' : 'rgba(245, 226, 196, 0.65)';
+    ctx.fillRect(0, 174, 256, 16);
+    if (isPigeon) {
+      ctx.fillRect(0, 208, 256, 14);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.flipY = false;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  textures.push(tex);
+  return tex;
+}
+
+/**
+ * Generates shaded individual remige feather CanvasTexture with central pale rachis
+ * and tapered dark tip so all secondaries and primaries blend smoothly with wing coverts.
+ */
+function createFeatherBladeTexture(
+  isPigeon: boolean,
+  textures: THREE.Texture[],
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createLinearGradient(0, 0, 0, 256);
+    if (isPigeon) {
+      grad.addColorStop(0, '#64748b');
+      grad.addColorStop(0.65, '#475569');
+      grad.addColorStop(1, '#1e293b');
+    } else {
+      grad.addColorStop(0, '#6e472b');
+      grad.addColorStop(0.55, '#52341e');
+      grad.addColorStop(1, '#2b1a0e');
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 256);
+
+    // Subtle barb chevron lines
+    ctx.strokeStyle = isPigeon ? 'rgba(226, 232, 240, 0.14)' : 'rgba(245, 222, 192, 0.16)';
+    ctx.lineWidth = 1.5;
+    for (let y = 16; y < 244; y += 16) {
+      ctx.beginPath();
+      ctx.moveTo(64, y);
+      ctx.lineTo(8, y + 18);
+      ctx.moveTo(64, y);
+      ctx.lineTo(120, y + 18);
+      ctx.stroke();
+    }
+
+    // Pale central rachis shaft
+    ctx.strokeStyle = isPigeon ? 'rgba(226, 232, 240, 0.55)' : 'rgba(243, 224, 198, 0.55)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(64, 0);
+    ctx.lineTo(64, 236);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.flipY = false;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  textures.push(tex);
+  return tex;
+}
+
+/**
+ * Generates spotted leathery locust tegmen texture.
+ */
+function createLocustTegmenTexture(textures: THREE.Texture[]): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createLinearGradient(0, 0, 256, 0);
+    grad.addColorStop(0, '#849b3b');
+    grad.addColorStop(0.5, '#a3b857');
+    grad.addColorStop(1, '#c8cf82');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 256, 128);
+
+    // Longitudinal veins
+    ctx.strokeStyle = 'rgba(54, 83, 20, 0.55)';
+    ctx.lineWidth = 2;
+    for (let y = 18; y < 115; y += 22) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(256, y + 4);
+      ctx.stroke();
+    }
+
+    // Characteristic desert locust tegmen spots
+    ctx.fillStyle = 'rgba(71, 62, 32, 0.55)';
+    for (const [sx, sy, rw, rh] of [
+      [48, 42, 10, 6],
+      [78, 72, 12, 7],
+      [112, 38, 11, 6],
+      [142, 68, 13, 7],
+      [176, 46, 10, 6],
+      [204, 72, 9, 5],
+      [226, 52, 8, 5],
+    ]) {
+      ctx.beginPath();
+      ctx.ellipse(sx, sy, rw, rh, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.flipY = false;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  textures.push(tex);
+  return tex;
+}
+
+const _batUp = new THREE.Vector3(0, 1, 0);
+const _batDir = new THREE.Vector3();
+
+function alignBoneSegment(mesh: THREE.Mesh, p0: THREE.Vector3, p1: THREE.Vector3): void {
+  _batDir.subVectors(p1, p0);
+  const len = _batDir.length();
+  if (len < 0.001) return;
+  mesh.position.copy(p0).addScaledVector(_batDir, 0.5);
+  mesh.scale.set(1, len, 1);
+  mesh.quaternion.setFromUnitVectors(_batUp, _batDir.normalize());
+}
+
+function updateBatWingGeometry(handle: BatWingHandle, pose: WingPose): void {
+  const s = handle.sideSign;
+  const fold = pose.foreFold;
+  const camber = pose.camber;
+
+  // 1. Real 2-joint skeletal kinematics in Shoulder local coordinates:
+  // Shoulder (0,0,0) -> Elbow -> Wrist -> 4 fanned digits (II, III, IV, V)
+  const humAngle = 0.44 + fold * 0.54; // pulls elbow backward as wing folds
+  const humLen = 0.35;
+  const pSh = new THREE.Vector3(0, 0, 0);
+  const pEl = new THREE.Vector3(
+    s * humLen * Math.cos(humAngle),
+    -0.02 - fold * 0.06,
+    -humLen * Math.sin(humAngle),
+  );
+
+  const radAngle = -0.34 + fold * 0.62; // forearm swings forward on downstroke, tucks back on upstroke
+  const radLen = 0.48;
+  const pWr = new THREE.Vector3(
+    pEl.x + s * radLen * Math.cos(radAngle),
+    pEl.y + 0.03 + fold * 0.05,
+    pEl.z - radLen * Math.sin(radAngle),
+  );
+
+  // Handwing digits pivot cleanly at Wrist!
+  const handYaw = fold * 0.85;
+  const handPitch = -0.06 + camber * 0.24 - fold * 0.28;
+  const makeTip = (len: number, baseAngle: number, yDrop = 0) => {
+    const a = baseAngle + handYaw;
+    return new THREE.Vector3(
+      pWr.x + s * len * Math.cos(a),
+      pWr.y + len * Math.sin(handPitch) * 0.6 + yDrop,
+      pWr.z - len * Math.sin(a),
+    );
+  };
+
+  const pD2 = makeTip(0.76, 0.02, 0.01);
+  const pD3 = makeTip(1.12, 0.18, 0.0);
+  const pD4 = makeTip(0.84, 0.54, -0.03);
+  const pD5 = makeTip(0.66, 1.04, -0.05);
+  const pAnkle = new THREE.Vector3(s * -0.04, -0.04, -0.58);
+
+  // Update skeleton bone transforms so joints never detach!
+  alignBoneSegment(handle.humerusMesh, pSh, pEl);
+  alignBoneSegment(handle.radiusMesh, pEl, pWr);
+  handle.elbowJoint.position.copy(pEl);
+  handle.wristJoint.position.copy(pWr);
+
+  const tips = [pD2, pD3, pD4, pD5];
+  for (let i = 0; i < 4; i++) {
+    alignBoneSegment(handle.fingerMeshes[i], pWr, tips[i]);
+  }
+  handle.thumbMesh.position.set(pWr.x + s * 0.02, pWr.y + 0.04, pWr.z + 0.1);
+
+  // 2. Continuous 1-piece patagium membrane (20 spanwise x 6 chordwise) pinned to the skeleton
+  const spanSegs = 20;
+  const chordSegs = 6;
+  const cols = chordSegs + 1;
+  const posAttr = handle.memGeo.attributes.position as THREE.BufferAttribute;
+  const arr = posAttr.array as Float32Array;
+  const leadPt = new THREE.Vector3();
+  const trailPt = new THREE.Vector3();
+
+  for (let i = 0; i <= spanSegs; i++) {
+    const u = i / spanSegs;
+    let scallop = 0;
+
+    if (u <= 0.22) {
+      const t = u / 0.22;
+      leadPt.lerpVectors(pSh, pEl, t);
+      trailPt.lerpVectors(pAnkle, new THREE.Vector3().lerpVectors(pAnkle, pD5, 0.48), t);
+      scallop = 0.06 * Math.sin(t * Math.PI);
+    } else if (u <= 0.44) {
+      const t = (u - 0.22) / 0.22;
+      leadPt.lerpVectors(pEl, pWr, t);
+      trailPt.lerpVectors(new THREE.Vector3().lerpVectors(pAnkle, pD5, 0.48), pD5, t);
+      scallop = 0.05 * Math.sin(t * Math.PI);
+    } else if (u <= 0.66) {
+      const t = (u - 0.44) / 0.22;
+      leadPt.lerpVectors(pWr, pD2, t * 0.55);
+      trailPt.lerpVectors(pD5, pD4, t);
+      scallop = 0.09 * Math.sin(t * Math.PI);
+    } else if (u <= 0.86) {
+      const t = (u - 0.66) / 0.2;
+      leadPt.lerpVectors(new THREE.Vector3().lerpVectors(pWr, pD2, 0.55), pD2, t);
+      trailPt.lerpVectors(pD4, pD3, t);
+      scallop = 0.08 * Math.sin(t * Math.PI);
+    } else {
+      const t = (u - 0.86) / 0.14;
+      leadPt.lerpVectors(pD2, pD3, t);
+      trailPt.copy(pD3);
+      scallop = 0;
+    }
+
+    // Subtle concave scallop indent toward leading edge
+    trailPt.lerp(leadPt, scallop * 0.35);
+
+    for (let j = 0; j <= chordSegs; j++) {
+      const v = j / chordSegs;
+      const idx = (i * cols + j) * 3;
+      const px = THREE.MathUtils.lerp(leadPt.x, trailPt.x, v);
+      const pyBase = THREE.MathUtils.lerp(leadPt.y, trailPt.y, v);
+      const pz = THREE.MathUtils.lerp(leadPt.z, trailPt.z, v);
+
+      const arch = camber * 0.22 * 4 * v * (1 - v) * Math.sin(Math.min(1, u * 1.1) * Math.PI * 0.9);
+      const twistY = -pose.wingTwist * 0.18 * u * (v - 0.3);
+
+      arr[idx] = px;
+      arr[idx + 1] = pyBase + arch + twistY;
+      arr[idx + 2] = pz;
+    }
+  }
+
+  posAttr.needsUpdate = true;
+  handle.memGeo.computeVertexNormals();
+}
+
+/**
  * Builds an explicit convex cambered beetle elytron shell in local rig space:
  * hinge at (0, 0, 0), length extending along -Z (0 .. -length), width along sideSign * X.
  */
@@ -574,6 +868,7 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
   const fanPleatsLeft: THREE.Group[] = [];
   const fanPleatsRight: THREE.Group[] = [];
   const morphWings: MorphWingHandle[] = [];
+  const batWings: BatWingHandle[] = [];
 
   const eyeMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.15, metalness: 0.15 }));
   const boneMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.55, metalness: 0.1 }));
@@ -757,63 +1052,157 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     tail.rotation.x = 0.1;
     bodyGroup.add(tail);
 
-    leftForeShoulder.position.set(-0.18, 0.07, 0.14);
-    rightForeShoulder.position.set(0.18, 0.07, 0.14);
+    leftForeShoulder.position.set(-0.16, 0.08, 0.14);
+    rightForeShoulder.position.set(0.16, 0.08, 0.14);
 
     leftForeElbow = new THREE.Group();
     rightForeElbow = new THREE.Group();
-    leftForeElbow.position.set(-0.68, 0, 0);
-    rightForeElbow.position.set(0.68, 0, 0);
+    leftForeElbow.position.set(-0.54, 0, 0.08);
+    rightForeElbow.position.set(0.54, 0, 0.08);
     leftForeShoulder.add(leftForeElbow);
     rightForeShoulder.add(rightForeElbow);
 
+    const wingCovertTex = createBirdWingTexture(isPigeon, textures);
+    const featherBladeTex = createFeatherBladeTexture(isPigeon, textures);
+    const texturedWingMat = trackMat(
+      new THREE.MeshStandardMaterial({ map: wingCovertTex, roughness: 0.68, side: THREE.DoubleSide }),
+    );
+    const remigeMat = trackMat(
+      new THREE.MeshStandardMaterial({ map: featherBladeTex, roughness: 0.64, side: THREE.DoubleSide }),
+    );
+
+    // Broad sculpted rounded-tip tapered remige blade with normalized UVs
+    const fShape = new THREE.Shape();
+    fShape.moveTo(0, 0.02);
+    fShape.quadraticCurveTo(0.088, -0.04, 0.082, -0.36);
+    fShape.quadraticCurveTo(0.048, -0.53, 0.0, -0.55);
+    fShape.quadraticCurveTo(-0.048, -0.52, -0.078, -0.35);
+    fShape.quadraticCurveTo(-0.084, -0.04, 0, 0.02);
+    fShape.closePath();
+
+    const sculptedFeatherGeo = trackGeo(
+      new THREE.ExtrudeGeometry(fShape, { depth: 0.008, bevelEnabled: false, curveSegments: 12 }),
+    );
+    sculptedFeatherGeo.rotateX(Math.PI / 2);
+    // Normalize UVs across feather width (u: -0.088..+0.088) and length (v: 0.02..-0.55)
+    const fPos = sculptedFeatherGeo.attributes.position as THREE.BufferAttribute;
+    const fUv = sculptedFeatherGeo.attributes.uv as THREE.BufferAttribute;
+    for (let vi = 0; vi < fPos.count; vi++) {
+      const fx = fPos.getX(vi);
+      const fz = fPos.getZ(vi);
+      fUv.setXY(vi, (fx + 0.088) / 0.176, Math.max(0, Math.min(1, (0.02 - fz) / 0.57)));
+    }
+    fUv.needsUpdate = true;
+
+    // Inner armwing: anterior covert cuff + 8 tightly shingled secondary feathers
+    const armLead = (u: number) => 0.04 + 0.055 * Math.sin(u * Math.PI * 0.78);
+    const armTrail = (u: number) => -0.15 - 0.04 * Math.sin(u * Math.PI * 0.8);
     for (const side of [-1, 1] as const) {
       const target = side === 1 ? rightForeShoulder : leftForeShoulder;
-      const innerGeo = createMorphableWing(
+      const innerCovertGeo = createMorphableWing(
         side,
-        0.7,
-        (u) => 0.08 - u * 0.03,
-        (u) => -0.42 - u * 0.04,
+        0.55,
+        armLead,
+        armTrail,
         undefined,
         geos,
         morphWings,
-        { spanSegs: 8, chordSegs: 5, camberAmp: 0.2, twistAmp: 0.35, bendAmp: 0.08 },
+        { spanSegs: 8, chordSegs: 4, camberAmp: 0.14, twistAmp: 0.25, bendAmp: 0.04 },
       );
-      const innerMesh = new THREE.Mesh(innerGeo, wingMat);
+      const innerMesh = new THREE.Mesh(innerCovertGeo, texturedWingMat);
+      innerMesh.position.y = 0.009;
       innerMesh.castShadow = true;
       target.add(innerMesh);
+
+      const armBoneGeo = trackGeo(new THREE.CylinderGeometry(0.02, 0.015, 0.55, 8));
+      armBoneGeo.rotateZ(Math.PI / 2);
+      const armBone = new THREE.Mesh(armBoneGeo, headMat);
+      armBone.position.set(side * 0.27, 0.012, 0.06);
+      armBone.rotation.y = -side * 0.14;
+      target.add(armBone);
+
+      // Wrist joint sphere
+      const wristSphere = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.025, 8, 6)), headMat);
+      wristSphere.position.set(side * 0.54, 0.008, 0.08);
+      target.add(wristSphere);
+
+      // 8 tightly overlapping secondary remiges rooted beneath the covert cushion
+      for (let i = 0; i < 8; i++) {
+        const sFrac = i / 7;
+        const sec = new THREE.Mesh(sculptedFeatherGeo, remigeMat);
+        const chordScale = isPigeon ? 0.94 + sFrac * 0.14 : 0.88 + sFrac * 0.12;
+        sec.scale.set(1.06, 1, chordScale);
+        sec.position.set(side * (0.04 + sFrac * 0.48), -0.002 - i * 0.0008, 0.02 + sFrac * 0.045);
+        sec.rotation.y = -side * (0.04 + sFrac * 0.16);
+        sec.castShadow = true;
+        target.add(sec);
+      }
     }
 
-    const numPrimaries = 6;
-    const primaryGeo = trackGeo(new THREE.BoxGeometry(0.14, 0.015, isPigeon ? 0.58 : 0.44));
+    // Outer handwing: tapered covert fairing + alula + 9 shingled primary remiges
+    const handSpan = isPigeon ? 0.82 : 0.64;
+    for (const side of [-1, 1] as const) {
+      const target = side === 1 ? rightForeElbow : leftForeElbow;
+      const handCovertGeo = createMorphableWing(
+        side,
+        handSpan * 0.72,
+        (u) => 0.02 - 0.18 * Math.pow(u, 1.3),
+        (u) => -0.15 - 0.04 * (1 - u) - 0.12 * Math.pow(u, 1.3),
+        undefined,
+        geos,
+        morphWings,
+        { spanSegs: 8, chordSegs: 4, camberAmp: 0.1, twistAmp: 0.35, bendAmp: 0.1, roundedTip: true },
+      );
+      const handCovert = new THREE.Mesh(handCovertGeo, texturedWingMat);
+      handCovert.position.set(-side * 0.015, 0.009, 0);
+      handCovert.castShadow = true;
+      target.add(handCovert);
+
+      // Alula tuft at wrist leading edge
+      const alula = new THREE.Mesh(sculptedFeatherGeo, remigeMat);
+      alula.scale.set(0.45, 1, 0.32);
+      alula.position.set(side * 0.05, 0.014, 0.03);
+      alula.rotation.y = -side * 0.55;
+      target.add(alula);
+
+      const handSparGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.008, handSpan * 0.86, 8));
+      handSparGeo.rotateZ(Math.PI / 2);
+      const handSpar = new THREE.Mesh(handSparGeo, headMat);
+      handSpar.position.set(side * (handSpan * 0.4), 0.011, -0.07);
+      handSpar.rotation.y = side * 0.28;
+      target.add(handSpar);
+    }
+
+    const numPrimaries = 9;
     for (let i = 0; i < numPrimaries; i++) {
       const spanFrac = i / (numPrimaries - 1);
-      const lenScale = isPigeon ? 1.15 - spanFrac * 0.25 : 1.0 - spanFrac * 0.2;
-      const mR = new THREE.Mesh(primaryGeo, featherMat);
-      mR.scale.set(1, 1, lenScale);
-      mR.position.set(0.12 + i * 0.135, 0, -0.18);
-      mR.rotation.y = -0.14 - spanFrac * 0.22;
+      // Sparrow: rounded elliptical outer primaries; Pigeon: longer swept pointed wingtip
+      const lenScale = isPigeon
+        ? 0.96 + 0.3 * Math.sin(spanFrac * Math.PI * 0.82)
+        : 0.92 - 0.24 * Math.pow(spanFrac - 0.32, 2);
+      const widthScale = 1.04 - spanFrac * 0.24;
+      const px = 0.03 + spanFrac * (isPigeon ? 0.66 : 0.52);
+      const pz = 0.02 - spanFrac * (isPigeon ? 0.18 : 0.12);
+      const fanYaw = 0.22 + spanFrac * (isPigeon ? 0.68 : 0.56);
+
+      const mR = new THREE.Mesh(sculptedFeatherGeo, remigeMat);
+      mR.rotation.order = 'YXZ';
+      mR.scale.set(widthScale, 1, lenScale);
+      mR.position.set(px, -0.002 - i * 0.0008, pz);
+      mR.rotation.y = -fanYaw;
       mR.castShadow = true;
       rightForeElbow.add(mR);
       featherLouvresRight.push(mR);
 
-      const mL = new THREE.Mesh(primaryGeo, featherMat);
-      mL.scale.set(1, 1, lenScale);
-      mL.position.set(-(0.12 + i * 0.135), 0, -0.18);
-      mL.rotation.y = 0.14 + spanFrac * 0.22;
+      const mL = new THREE.Mesh(sculptedFeatherGeo, remigeMat);
+      mL.rotation.order = 'YXZ';
+      mL.scale.set(widthScale, 1, lenScale);
+      mL.position.set(-px, -0.002 - i * 0.0008, pz);
+      mL.rotation.y = fanYaw;
       mL.castShadow = true;
       leftForeElbow.add(mL);
       featherLouvresLeft.push(mL);
     }
-
-    const sparGeo = trackGeo(new THREE.CylinderGeometry(0.024, 0.014, 0.92, 8));
-    sparGeo.rotateZ(Math.PI / 2);
-    const sparR = new THREE.Mesh(sparGeo, boneMat);
-    sparR.position.set(0.46, 0.01, 0.04);
-    const sparL = new THREE.Mesh(sparGeo, boneMat);
-    sparL.position.set(-0.46, 0.01, 0.04);
-    rightForeElbow.add(sparR);
-    leftForeElbow.add(sparL);
   } else if (specimenId === 'hummingbird') {
     const emeraldMat = trackMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.28, metalness: 0.42 }));
     const headEmeraldMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x059669, roughness: 0.26, metalness: 0.48 }));
@@ -1065,94 +1454,70 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     tailMem.position.set(0, -0.01, 0);
     bodyGroup.add(tailMem);
 
-    // Realistic Armwing (humerus -> elbow -> forearm -> wrist + free thumb) + Handwing (4 splayed digits + scalloped margins)
-    leftForeShoulder.position.set(-0.15, 0.04, 0.14);
-    rightForeShoulder.position.set(0.15, 0.04, 0.14);
+    // Continuous 2-joint articulated bat wing (Shoulder -> Elbow -> Wrist -> 4 Digits + 1-piece morphing patagium!)
+    leftForeShoulder.position.set(-0.14, 0.04, 0.14);
+    rightForeShoulder.position.set(0.14, 0.04, 0.14);
 
-    leftForeElbow = new THREE.Group();
-    rightForeElbow = new THREE.Group();
-    leftForeElbow.position.set(-0.66, 0, 0.1);
-    rightForeElbow.position.set(0.66, 0, 0.1);
-    leftForeShoulder.add(leftForeElbow);
-    rightForeShoulder.add(rightForeElbow);
+    const unitBoneGeo = trackGeo(new THREE.CylinderGeometry(0.012, 0.014, 1, 6));
+    const unitFingerGeo = trackGeo(new THREE.CylinderGeometry(0.007, 0.011, 1, 6));
+    const jointSphereGeo = trackGeo(new THREE.SphereGeometry(0.02, 8, 6));
+    const thumbGeo = trackGeo(new THREE.ConeGeometry(0.02, 0.16, 8));
+    thumbGeo.rotateX(Math.PI / 2.4);
 
-    // Armwing patagium (stretching back toward body ankle with realistic concave trailing edge)
     for (const side of [-1, 1] as const) {
       const target = side === 1 ? rightForeShoulder : leftForeShoulder;
-      const armMemGeo = createMorphableWing(
-        side,
-        0.66,
-        (u) => 0.02 + 0.09 * u,
-        (u) => -0.66 + 0.1 * Math.sin(u * Math.PI) + 0.06 * u,
-        undefined,
-        geos,
-        morphWings,
-        { spanSegs: 8, chordSegs: 6, camberAmp: 0.24, twistAmp: 0.4, bendAmp: 0.08 },
+
+      const spanSegs = 20;
+      const chordSegs = 6;
+      const cols = chordSegs + 1;
+      const rows = spanSegs + 1;
+      const memGeo = trackGeo(new THREE.BufferGeometry());
+      memGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(rows * cols * 3), 3));
+      const indices: number[] = [];
+      for (let i = 0; i < spanSegs; i++) {
+        for (let j = 0; j < chordSegs; j++) {
+          const a = i * cols + j;
+          const b = (i + 1) * cols + j;
+          const c = (i + 1) * cols + (j + 1);
+          const d = i * cols + (j + 1);
+          if (side === 1) {
+            indices.push(a, b, d, b, c, d);
+          } else {
+            indices.push(a, d, b, b, d, c);
+          }
+        }
+      }
+      memGeo.setIndex(indices);
+
+      const memMesh = new THREE.Mesh(memGeo, membraneMat);
+      memMesh.castShadow = true;
+      const humerusMesh = new THREE.Mesh(unitBoneGeo, boneMat);
+      const radiusMesh = new THREE.Mesh(unitBoneGeo, boneMat);
+      const elbowJoint = new THREE.Mesh(jointSphereGeo, boneMat);
+      const wristJoint = new THREE.Mesh(jointSphereGeo, boneMat);
+      const thumbMesh = new THREE.Mesh(thumbGeo, thumbMat);
+      const fingerMeshes = [0, 1, 2, 3].map(() => new THREE.Mesh(unitFingerGeo, boneMat));
+
+      target.add(
+        memMesh,
+        humerusMesh,
+        radiusMesh,
+        elbowJoint,
+        wristJoint,
+        thumbMesh,
+        ...fingerMeshes,
       );
-      target.add(new THREE.Mesh(armMemGeo, membraneMat));
 
-      // Humerus + Forearm struts (bent elbow curve!)
-      const humerusGeo = trackGeo(new THREE.CylinderGeometry(0.02, 0.016, 0.34, 6));
-      humerusGeo.rotateZ(Math.PI / 2);
-      const hum = new THREE.Mesh(humerusGeo, boneMat);
-      hum.position.set(side * 0.15, 0.006, -0.05);
-      hum.rotation.y = side * 0.45;
-      const radiusGeo = trackGeo(new THREE.CylinderGeometry(0.017, 0.014, 0.42, 6));
-      radiusGeo.rotateZ(Math.PI / 2);
-      const rad = new THREE.Mesh(radiusGeo, boneMat);
-      rad.position.set(side * 0.47, 0.008, 0.01);
-      rad.rotation.y = -side * 0.38;
-      target.add(hum, rad);
-    }
-
-    // Handwing chiropatagium with characteristic scalloped concave membrane between 4 digits (II-V)!
-    const handShapeR = new THREE.Shape();
-    handShapeR.moveTo(0, 0.01); // wrist
-    handShapeR.lineTo(0.82, 0.07); // digit II leading edge
-    handShapeR.lineTo(1.18, -0.03); // digit III longest wingtip
-    handShapeR.quadraticCurveTo(0.92, -0.18, 0.85, -0.44); // scallop III -> IV
-    handShapeR.quadraticCurveTo(0.56, -0.42, 0.35, -0.68); // scallop IV -> V
-    handShapeR.quadraticCurveTo(0.18, -0.58, 0, -0.6); // scallop V -> inner plagiopatagium
-    handShapeR.closePath();
-
-    const handGeoR = trackGeo(new THREE.ExtrudeGeometry(handShapeR, { depth: 0.01, bevelEnabled: false, curveSegments: 12 }));
-    handGeoR.rotateX(Math.PI / 2);
-    const handGeoL = handGeoR.clone();
-    handGeoL.scale(-1, 1, 1);
-    geos.push(handGeoL);
-    rightForeElbow.add(new THREE.Mesh(handGeoR, membraneMat));
-    leftForeElbow.add(new THREE.Mesh(handGeoL, membraneMat));
-
-    // 4 elongated fingers (Digits II, III, IV, V) radiating from wrist
-    const fingerEndpoints: Array<[number, number]> = [
-      [0.82, 0.06],
-      [1.18, -0.03],
-      [0.85, -0.44],
-      [0.35, -0.68],
-    ];
-    for (const [fx, fz] of fingerEndpoints) {
-      const len = Math.hypot(fx, fz);
-      const fGeo = trackGeo(new THREE.CylinderGeometry(0.012, 0.007, len, 6));
-      fGeo.rotateZ(Math.PI / 2);
-
-      const fR = new THREE.Mesh(fGeo, boneMat);
-      fR.position.set(fx / 2, 0.005, fz / 2);
-      fR.rotation.y = Math.atan2(-fz, fx);
-      rightForeElbow.add(fR);
-
-      const fL = new THREE.Mesh(fGeo, boneMat);
-      fL.position.set(-fx / 2, 0.005, fz / 2);
-      fL.rotation.y = -Math.atan2(-fz, fx);
-      leftForeElbow.add(fL);
-    }
-
-    // Hooked FREE THUMB (1st digit, protruding forward/up off the wrist!)
-    const thumbGeo = trackGeo(new THREE.ConeGeometry(0.022, 0.17, 8));
-    thumbGeo.rotateX(Math.PI / 2.4);
-    for (const side of [-1, 1]) {
-      const thumb = new THREE.Mesh(thumbGeo, thumbMat);
-      thumb.position.set(side * 0.02, 0.04, 0.11);
-      (side === 1 ? rightForeElbow : leftForeElbow).add(thumb);
+      batWings.push({
+        sideSign: side,
+        memGeo,
+        humerusMesh,
+        radiusMesh,
+        elbowJoint,
+        wristJoint,
+        thumbMesh,
+        fingerMeshes,
+      });
     }
   } else if (specimenId === 'pterosaur') {
     const bodyMat = trackMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.68 }));
@@ -1925,77 +2290,95 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
       rightElytraPitch.add(new THREE.Mesh(earElyR, tegMat));
       leftElytraPitch.add(new THREE.Mesh(earElyL, tegMat));
     } else {
-      leftForeShoulder.position.set(-0.12, 0.1, 0.24);
-      rightForeShoulder.position.set(0.12, 0.1, 0.24);
+      // Locust forewings (tegmina): seated higher and further forward so they NEVER intersect hindwing fan
+      leftForeShoulder.position.set(-0.11, 0.125, 0.26);
+      rightForeShoulder.position.set(0.11, 0.125, 0.26);
 
-      const tegShapeR = new THREE.Shape();
-      tegShapeR.moveTo(0, 0.035);
-      tegShapeR.quadraticCurveTo(0.75, 0.055, 1.24, 0.0);
-      tegShapeR.quadraticCurveTo(1.38, -0.055, 1.24, -0.125);
-      tegShapeR.quadraticCurveTo(0.7, -0.15, 0, -0.13);
-      tegShapeR.closePath();
-
-      const tegGeoR = trackGeo(
-        new THREE.ExtrudeGeometry(tegShapeR, { depth: 0.014, bevelEnabled: false, curveSegments: 16 }),
+      const tegTex = createLocustTegmenTexture(textures);
+      const locTegMat = trackMat(
+        new THREE.MeshPhysicalMaterial({
+          map: tegTex,
+          roughness: 0.42,
+          transparent: true,
+          opacity: 0.9,
+          side: THREE.DoubleSide,
+        }),
       );
-      tegGeoR.rotateX(Math.PI / 2);
-      const tegGeoL = tegGeoR.clone();
-      tegGeoL.scale(-1, 1, 1);
-      geos.push(tegGeoL);
-      rightForeShoulder.add(new THREE.Mesh(tegGeoR, tegMat));
-      leftForeShoulder.add(new THREE.Mesh(tegGeoL, tegMat));
 
-      const tegVeinGeo = trackGeo(new THREE.CylinderGeometry(0.01, 0.006, 1.24, 6));
-      tegVeinGeo.rotateZ(Math.PI / 2);
-      const tvR = new THREE.Mesh(tegVeinGeo, veinMat);
-      tvR.position.set(0.62, 0.008, 0.025);
-      const tvL = new THREE.Mesh(tegVeinGeo, veinMat);
-      tvL.position.set(-0.62, 0.008, 0.025);
-      rightForeShoulder.add(tvR);
-      leftForeShoulder.add(tvL);
+      const tegLead = (u: number) => 0.03 + 0.015 * Math.sin(u * Math.PI * 0.7);
+      const tegTrail = (u: number) => -0.095 - 0.025 * Math.sin(u * Math.PI * 0.7);
+      for (const side of [-1, 1] as const) {
+        const target = side === 1 ? rightForeShoulder : leftForeShoulder;
+        const tegGeo = createMorphableWing(
+          side,
+          1.3,
+          tegLead,
+          tegTrail,
+          undefined,
+          geos,
+          morphWings,
+          { spanSegs: 14, chordSegs: 4, camberAmp: 0.1, twistAmp: 0.5, bendAmp: 0.12, roundedTip: true },
+        );
+        target.add(new THREE.Mesh(tegGeo, locTegMat));
+        target.add(new THREE.Mesh(createCurvedLeadingVein(side, 1.3, tegLead, tegTrail, 0.008, geos), veinMat));
+      }
     }
 
     leftHindPivot = new THREE.Group();
     rightHindPivot = new THREE.Group();
-    leftHindPivot.position.set(-0.11, 0.08, 0.06);
-    rightHindPivot.position.set(0.11, 0.08, 0.06);
+    leftHindPivot.position.set(-0.1, 0.065, 0.05);
+    rightHindPivot.position.set(0.1, 0.065, 0.05);
     bodyGroup.add(leftHindPivot, rightHindPivot);
 
-    const numPleats = 5;
+    const numPleats = 6;
     const pleatShapeR = new THREE.Shape();
-    pleatShapeR.moveTo(0, 0.01);
-    pleatShapeR.quadraticCurveTo(0.68, 0.04, 1.18, 0.0);
-    pleatShapeR.quadraticCurveTo(1.3, -0.12, 1.1, -0.27);
-    pleatShapeR.quadraticCurveTo(0.55, -0.18, 0, -0.08);
+    pleatShapeR.moveTo(0, 0.012);
+    pleatShapeR.quadraticCurveTo(0.64, 0.038, 1.16, 0.006);
+    pleatShapeR.quadraticCurveTo(1.26, -0.12, 1.07, -0.27);
+    pleatShapeR.quadraticCurveTo(0.54, -0.16, 0, -0.036);
     pleatShapeR.closePath();
 
     const pleatGeoR = trackGeo(
-      new THREE.ExtrudeGeometry(pleatShapeR, { depth: 0.008, bevelEnabled: false, curveSegments: 14 }),
+      new THREE.ExtrudeGeometry(pleatShapeR, { depth: 0.006, bevelEnabled: false, curveSegments: 14 }),
     );
     pleatGeoR.rotateX(Math.PI / 2);
     const pleatGeoL = pleatGeoR.clone();
     pleatGeoL.scale(-1, 1, 1);
     geos.push(pleatGeoL);
 
-    const pleatVeinGeo = trackGeo(new THREE.CylinderGeometry(0.008, 0.004, 1.14, 6));
+    const pleatVeinGeo = trackGeo(new THREE.CylinderGeometry(0.007, 0.0035, 1.13, 6));
     pleatVeinGeo.rotateZ(Math.PI / 2);
+
+    const locustFanMat = isEarwig
+      ? fanMat
+      : trackMat(
+          new THREE.MeshPhysicalMaterial({
+            color: 0xbef264,
+            roughness: 0.28,
+            transparent: true,
+            opacity: 0.78,
+            side: THREE.DoubleSide,
+          }),
+        );
 
     for (let i = 0; i < numPleats; i++) {
       const pR = new THREE.Group();
-      const mR = new THREE.Mesh(pleatGeoR, fanMat);
+      const mR = new THREE.Mesh(pleatGeoR, locustFanMat);
       const vR = new THREE.Mesh(pleatVeinGeo, veinMat);
-      vR.position.set(0.57, 0.006, 0.01);
+      vR.position.set(0.56, 0.004, 0.008);
       pR.add(mR, vR);
-      pR.userData.baseSweep = -i * 0.21;
+      // Positive rotation.y sweeps right (+X) hindwing pleats BACKWARD (-Z) toward tail!
+      pR.userData.baseSweep = i * 0.19;
       rightHindPivot.add(pR);
       fanPleatsRight.push(pR);
 
       const pL = new THREE.Group();
-      const mL = new THREE.Mesh(pleatGeoL, fanMat);
+      const mL = new THREE.Mesh(pleatGeoL, locustFanMat);
       const vL = new THREE.Mesh(pleatVeinGeo, veinMat);
-      vL.position.set(-0.57, 0.006, 0.01);
+      vL.position.set(-0.56, 0.004, 0.008);
       pL.add(mL, vL);
-      pL.userData.baseSweep = i * 0.21;
+      // Negative rotation.y sweeps left (-X) hindwing pleats BACKWARD (-Z) toward tail!
+      pL.userData.baseSweep = -i * 0.19;
       leftHindPivot.add(pL);
       fanPleatsLeft.push(pL);
     }
@@ -2123,6 +2506,7 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     fanPleatsLeft,
     fanPleatsRight,
     morphWings,
+    batWings,
     wingtipMarkerLeft,
     wingtipMarkerRight,
     vortexRingLeft,
@@ -2145,21 +2529,15 @@ export function updateAnimalRig(
   rig.rightForeShoulder.rotation.set(pose.forePitch, pose.foreSweep, pose.foreFlap, 'YXZ');
   rig.leftForeShoulder.rotation.set(pose.forePitch, -pose.foreSweep, -pose.foreFlap, 'YXZ');
 
-  // Elbow / wrist articulation (smooth continuous transitions, zero snaps!)
+  // Elbow / wrist articulation: positive Y on +X right bends handwing BACKWARD (-Z) toward tail!
   if (rig.rightForeElbow && rig.leftForeElbow) {
-    if (specimenId === 'bat') {
-      rig.rightForeElbow.rotation.y = -pose.foreFold * 0.65;
-      rig.leftForeElbow.rotation.y = pose.foreFold * 0.65;
-      // Smooth camber-driven wrist flex instead of binary step!
-      const wristPitch = -0.12 + pose.camber * 0.36;
-      rig.rightForeElbow.rotation.x = wristPitch;
-      rig.leftForeElbow.rotation.x = wristPitch;
-    } else {
-      rig.rightForeElbow.rotation.y = -pose.foreFold * 1.15;
-      rig.leftForeElbow.rotation.y = pose.foreFold * 1.15;
-      rig.rightForeElbow.rotation.z = -pose.foreFold * 0.45;
-      rig.leftForeElbow.rotation.z = pose.foreFold * 0.45;
-    }
+    rig.rightForeElbow.rotation.set(-pose.foreFold * 0.14, pose.foreFold * 0.85, -pose.foreFold * 0.24, 'YXZ');
+    rig.leftForeElbow.rotation.set(-pose.foreFold * 0.14, -pose.foreFold * 0.85, pose.foreFold * 0.24, 'YXZ');
+  }
+
+  // Real-time articulated 2-joint bat skeleton + continuous non-tearing patagium
+  for (let i = 0; i < rig.batWings.length; i++) {
+    updateBatWingGeometry(rig.batWings[i], pose);
   }
 
   // Real-time wing camber, washout twist, and spanwise bending
@@ -2167,10 +2545,13 @@ export function updateAnimalRig(
     applyWingMorph(rig.morphWings[i], pose.camber, pose.wingTwist, pose.spanBend);
   }
 
-  // Feather louvres (Passer / Columba)
-  for (let i = 0; i < rig.featherLouvresRight.length; i++) {
-    rig.featherLouvresRight[i].rotation.z = pose.featherGap * 0.55;
-    rig.featherLouvresLeft[i].rotation.z = -pose.featherGap * 0.55;
+  // Feather louvres (Passer / Columba) — outer primaries gently vent on upstroke while inner primaries stay cohesive
+  const nLouvres = rig.featherLouvresRight.length;
+  for (let i = 0; i < nLouvres; i++) {
+    const outerWeight = nLouvres > 1 ? Math.max(0, (i - 2) / (nLouvres - 3)) : 1;
+    const twist = pose.featherGap * 0.38 * outerWeight;
+    rig.featherLouvresRight[i].rotation.z = twist;
+    rig.featherLouvresLeft[i].rotation.z = -twist;
   }
 
   // Hindwings
