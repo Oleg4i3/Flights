@@ -20,7 +20,7 @@ export function TechniqueTabs({ techniques, activeId, onSelect }: TechniqueTabsP
 
   return (
     <nav aria-label="Еволюційні техніки польоту" className="border-b border-slate-200 bg-white">
-      <div className="mx-auto max-w-[1360px] px-4 sm:px-6">
+      <div className="mx-auto max-w-[1640px] px-4 sm:px-6">
         <div
           role="tablist"
           aria-label="Техніки машучого польоту"

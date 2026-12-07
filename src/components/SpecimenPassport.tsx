@@ -15,55 +15,41 @@ export function SpecimenPassport({
     <section aria-labelledby="technique-heading" className="space-y-6">
       {/* Technique, Photorealistic Specimen Plate & Taxonomy Header */}
       <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
-        <div className="flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium text-slate-500">
-                <span className="font-mono-tabular font-semibold text-sky-700">
-                  Техніка {technique.indexLabel}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>{technique.convergentGroupUk}</span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
-                <span>{specimen.wingCountLabelUk}</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono-tabular">Реальна частота: {specimen.realHzRangeLabel}</span>
-              </div>
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium text-slate-500">
+              <span className="font-mono-tabular font-semibold text-sky-700">
+                Техніка {technique.indexLabel}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>{technique.convergentGroupUk}</span>
             </div>
 
-            <h2
-              id="technique-heading"
-              className="mt-1.5 text-xl font-bold tracking-tight text-slate-900 sm:text-2xl"
-              style={{ textWrap: 'balance' }}
-            >
-              {technique.titleUk}
-            </h2>
-            <p className="mt-1 text-sm text-slate-600">{technique.subtitleUk}</p>
-
-            <div className="mt-4 border-t border-slate-100 pt-3.5 text-xs text-slate-600 sm:text-sm">
-              <span className="font-semibold text-slate-800">{specimen.nameUk}</span>
-              <span className="mx-2 text-slate-300" aria-hidden="true">/</span>
-              <span className="italic text-slate-700">{specimen.latinName}</span>
-              <span className="mx-2 text-slate-300" aria-hidden="true">·</span>
-              <span>{specimen.taxonomyUk}</span>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+              <span>{specimen.wingCountLabelUk}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono-tabular">Реальна частота: {specimen.realHzRangeLabel}</span>
             </div>
-
-            <p className="mt-2.5 text-sm leading-relaxed text-slate-700">{specimen.summaryUk}</p>
           </div>
 
-          <figure className="w-full shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-3 md:w-64 lg:w-72">
-            <img
-              src={specimen.photoUrl}
-              alt={`${specimen.nameUk} — ${specimen.latinName}`}
-              referrerPolicy="no-referrer"
-              className="aspect-[4/3] w-full object-contain"
-            />
-            <figcaption className="mt-1.5 text-center font-serif text-xs italic text-slate-700">
-              {specimen.latinName}
-            </figcaption>
-          </figure>
+          <h2
+            id="technique-heading"
+            className="mt-1.5 text-xl font-bold tracking-tight text-slate-900 sm:text-2xl"
+            style={{ textWrap: 'balance' }}
+          >
+            {technique.titleUk}
+          </h2>
+          <p className="mt-1 text-sm text-slate-600">{technique.subtitleUk}</p>
+
+          <div className="mt-4 border-t border-slate-100 pt-3.5 text-xs text-slate-600 sm:text-sm">
+            <span className="font-semibold text-slate-800">{specimen.nameUk}</span>
+            <span className="mx-2 text-slate-300" aria-hidden="true">/</span>
+            <span className="italic text-slate-700">{specimen.latinName}</span>
+            <span className="mx-2 text-slate-300" aria-hidden="true">·</span>
+            <span>{specimen.taxonomyUk}</span>
+          </div>
+
+          <p className="mt-2.5 text-sm leading-relaxed text-slate-700">{specimen.summaryUk}</p>
         </div>
       </div>
 

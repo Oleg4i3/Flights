@@ -8,7 +8,7 @@ import type {
 } from './atlas/types';
 import { FlightViewport3D } from './components/FlightViewport3D';
 import { SpecimenPassport } from './components/SpecimenPassport';
-import { StageBottomDock, StageTopHUD } from './components/StageOverlayHUD';
+import { StageControlPanel, StageSpeciesPanel } from './components/StageOverlayHUD';
 import { TechniqueTabs } from './components/TechniqueTabs';
 
 export default function App() {
@@ -40,7 +40,6 @@ export default function App() {
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('iso');
   const [cameraPresetTrigger, setCameraPresetTrigger] = useState(0);
   const [showTrajectory, setShowTrajectory] = useState(true);
-  const [dockCollapsed, setDockCollapsed] = useState(false);
 
   const handleSelectTechnique = (techId: string) => {
     const nextTech = FLIGHT_TECHNIQUES.find((t) => t.id === techId) ?? FLIGHT_TECHNIQUES[0];
@@ -84,28 +83,13 @@ export default function App() {
     <div className="min-h-screen bg-slate-50 text-slate-900">
       {/* Compact Museum-Atlas Header */}
       <header className="bg-slate-950 text-white">
-        <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
+        <div className="mx-auto flex max-w-[1640px] flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
           <div className="flex items-baseline gap-3">
             <h1 className="text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0 sm:text-lg">
               Атлас біомеханіки польоту
             </h1>
             <span className="hidden text-xs text-slate-400 md:inline">
               Еволюційні техніки активного машучого польоту · Хребетні та комахи
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-300">
-            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-              <span className="inline-block h-2 w-2 rounded-xs bg-red-500" aria-hidden="true" />
-              <span>Робочий хід</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-              <span className="inline-block h-2 w-2 rounded-xs bg-amber-500" aria-hidden="true" />
-              <span>Розворот / вихори</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-              <span className="inline-block h-2 w-2 rounded-xs bg-blue-500" aria-hidden="true" />
-              <span>Зворотний хід</span>
             </span>
           </div>
         </div>
@@ -118,24 +102,21 @@ export default function App() {
         onSelect={handleSelectTechnique}
       />
 
-      {/* Main Interactive 3D Stage + Biomechanical Passport */}
-      <main className="mx-auto max-w-[1360px] space-y-6 px-4 py-5 sm:px-6 sm:py-6">
+      {/* Widescreen 3-Column Interactive Stage + Biomechanical Passport */}
+      <main className="mx-auto max-w-[1640px] space-y-6 px-4 py-5 sm:px-6 sm:py-6">
         <section
           aria-label="Інтерактивна 3D-анімація польоту"
-          className="relative overflow-hidden rounded-xl border border-slate-200 bg-slate-100 shadow-xs"
+          className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-[290px_minmax(0,1fr)_310px] xl:grid-cols-[320px_minmax(0,1fr)_340px]"
         >
-          <StageTopHUD
+          <StageSpeciesPanel
             specimens={activeTechnique.specimens}
             activeSpecimen={activeSpecimen}
             onSelectSpecimen={handleSelectSpecimen}
             mode={activeMode}
             onChangeMode={handleChangeMode}
-            visualHz={visualHz}
-            livePhase={livePhase}
-            livePhaseKind={livePhaseKind}
           />
 
-          <div className="h-[320px] w-full sm:h-[520px] lg:h-[560px]">
+          <div className="relative h-[340px] w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-100 shadow-xs sm:h-[460px] lg:h-[560px] xl:h-[600px]">
             <FlightViewport3D
               specimenId={activeSpecimen.id}
               mode={activeMode}
@@ -150,7 +131,7 @@ export default function App() {
             />
           </div>
 
-          <StageBottomDock
+          <StageControlPanel
             activeSpecimen={activeSpecimen}
             isPlaying={isPlaying}
             onTogglePlay={() => setIsPlaying((p) => !p)}
@@ -158,13 +139,12 @@ export default function App() {
             onChangeVisualHz={setVisualHz}
             onResetSpeed={() => setVisualHz(activeSpecimen.defaultVisualHz)}
             livePhase={livePhase}
+            livePhaseKind={livePhaseKind}
             onScrubPhase={handleScrubPhase}
             cameraPreset={cameraPreset}
             onSelectCamera={handleSelectCamera}
             showTrajectory={showTrajectory}
             onToggleTrajectory={() => setShowTrajectory((v) => !v)}
-            dockCollapsed={dockCollapsed}
-            onToggleDock={() => setDockCollapsed((c) => !c)}
           />
         </section>
 

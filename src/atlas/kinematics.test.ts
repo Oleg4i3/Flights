@@ -36,6 +36,7 @@ test('hummingbird keeps elbow/wrist unbent, morphs wing profile, and produces ~7
   assert.ok(Math.abs(up.liftShare - 0.25) < 0.01);
   assert.ok(down.camber > up.camber);
   assert.ok(Math.abs(down.wingTwist - up.wingTwist) > 0.2);
+  assert.ok(down.bodyPitch < -0.85, 'Hummingbird should hover with steeply upright torso');
 
   const hawk = getWingPose('hawkmoth', 0.25);
   assert.ok(hawk.camber > 0.3 && Math.abs(hawk.wingTwist) > 0.2 && Math.abs(hawk.spanBend) > 0.15);

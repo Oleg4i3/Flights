@@ -110,7 +110,7 @@ export function getWingPose(
       pose.wingTwist = lerp(-0.18, 0.22, upBlend);
       pose.spanBend = Math.sin(theta) * 0.14;
       pose.bodyHeave = -flap * 0.06;
-      pose.bodyPitch = 0.14 + Math.sin(theta) * 0.05;
+      pose.bodyPitch = -0.14 - Math.sin(theta) * 0.05;
       pose.liftShare = lerp(0.92, 0.08, upBlend);
       return pose;
     }
@@ -127,7 +127,7 @@ export function getWingPose(
       pose.wingTwist = lerp(-0.16, 0.14, upBlend);
       pose.spanBend = Math.sin(theta) * 0.12;
       pose.bodyHeave = -flap * 0.04;
-      pose.bodyPitch = 0.08 + Math.sin(theta) * 0.03;
+      pose.bodyPitch = -0.09 - Math.sin(theta) * 0.03;
       pose.liftShare = lerp(0.72, 0.28, upBlend);
       return pose;
     }
@@ -144,7 +144,7 @@ export function getWingPose(
       pose.wingTwist = Math.sin(theta) * 0.26 + upEnv * 0.16; // Abrupt washout twist increase on upstroke
       pose.spanBend = Math.sin(theta) * 0.18; // Elastic feather tip lag
       pose.bodyHeave = Math.sin(theta * 2) * 0.015;
-      pose.bodyPitch = 0.58; // Steep hovering posture
+      pose.bodyPitch = -1.06; // Nearly vertical upright hovering torso (~61 deg nose-up)
       pose.liftShare = lerp(0.25, 0.75, forwardFrac);
       return pose;
     }
@@ -163,7 +163,7 @@ export function getWingPose(
       pose.hindSweep = pose.foreSweep;
       pose.hindPitch = pose.forePitch;
       pose.bodyHeave = Math.sin(theta * 2) * 0.014;
-      pose.bodyPitch = 0.42;
+      pose.bodyPitch = -0.35;
       pose.liftShare = lerp(0.35, 0.65, forwardFrac);
       return pose;
     }
@@ -193,7 +193,7 @@ export function getWingPose(
         pose.liftShare = lerp(0.8, 0.42, upBlend);
       }
       pose.bodyHeave = -flap * 0.045;
-      pose.bodyPitch = highSpeed ? 0.08 : 0.26;
+      pose.bodyPitch = highSpeed ? -0.10 : -0.26;
       return pose;
     }
 
@@ -208,7 +208,7 @@ export function getWingPose(
       pose.wingTwist = lerp(-0.08, 0.1, upBlend);
       pose.spanBend = Math.sin(theta) * 0.1;
       pose.bodyHeave = -flap * 0.035;
-      pose.bodyPitch = 0.06;
+      pose.bodyPitch = -0.06;
       pose.liftShare = lerp(0.78, 0.22, upBlend);
       return pose;
     }
@@ -227,7 +227,7 @@ export function getWingPose(
       pose.wingTwist = Math.sin(theta) * 0.16;
       pose.spanBend = Math.sin(theta) * 0.12;
       pose.bodyHeave = inPhase ? -Math.cos(theta) * 0.038 : -Math.cos(theta) * 0.01;
-      pose.bodyPitch = inPhase ? 0.14 : 0.04;
+      pose.bodyPitch = inPhase ? -0.14 : -0.04;
       pose.liftShare = inPhase ? lerp(0.82, 0.18, upBlend) : 0.65;
       return pose;
     }
@@ -247,7 +247,7 @@ export function getWingPose(
       pose.wingTwist = Math.sin(theta) * 0.2;
       pose.spanBend = Math.sin(theta) * 0.14;
       pose.bodyHeave = Math.sin(theta * 2) * 0.015;
-      pose.bodyPitch = 0.24;
+      pose.bodyPitch = -0.22;
       pose.liftShare = lerp(0.38, 0.62, 1 - upBlend);
       return pose;
     }
@@ -265,7 +265,7 @@ export function getWingPose(
       pose.haltereSweep = Math.sin(theta) * 0.22;
       pose.haltereTwist = Math.sin(theta * 2) * 0.28;
       pose.bodyHeave = Math.sin(theta * 2) * 0.012;
-      pose.bodyPitch = 0.18;
+      pose.bodyPitch = -0.18;
       pose.liftShare = lerp(0.4, 0.6, 1 - upBlend);
       return pose;
     }
@@ -280,7 +280,7 @@ export function getWingPose(
       pose.haltereSweep = Math.sin(theta * 2) * 0.16;
       pose.haltereTwist = Math.sin(theta) * 0.35;
       pose.bodyHeave = Math.sin(theta * 2) * 0.006;
-      pose.bodyPitch = 0.22;
+      pose.bodyPitch = -0.22;
       pose.liftShare = 0.55 + 0.2 * Math.pow(Math.cos(theta), 2);
       return pose;
     }
@@ -297,7 +297,7 @@ export function getWingPose(
       pose.wingTwist = Math.sin(theta) * 0.22;
       pose.spanBend = Math.sin(theta) * 0.16;
       pose.bodyHeave = Math.sin(theta * 2) * 0.014;
-      pose.bodyPitch = 0.16;
+      pose.bodyPitch = -0.16;
       pose.liftShare = lerp(0.36, 0.64, 1 - upBlend);
       return pose;
     }
@@ -315,7 +315,7 @@ export function getWingPose(
       pose.wingTwist = lerp(-0.18, 0.24, upBlend);
       pose.spanBend = Math.sin(theta) * 0.24; // Flexible wing peel deformation!
       pose.bodyHeave = -flap * 0.095;
-      pose.bodyPitch = 0.28 - flap * 0.14;
+      pose.bodyPitch = -0.28 + flap * 0.14;
       pose.liftShare = lerp(0.75, 0.2, upBlend) + 0.2 * Math.pow(Math.max(0, flap), 4);
       return pose;
     }
@@ -334,7 +334,7 @@ export function getWingPose(
       pose.wingTwist = Math.sin(theta) * 0.22;
       pose.spanBend = Math.sin(theta) * 0.18;
       pose.bodyHeave = -Math.cos(theta) * 0.03;
-      pose.bodyPitch = 0.3;
+      pose.bodyPitch = -0.38;
       pose.liftShare = lerp(0.75, 0.25, upBlend);
       return pose;
     }
@@ -352,7 +352,7 @@ export function getWingPose(
       pose.wingTwist = Math.sin(theta) * 0.2;
       pose.spanBend = Math.sin(theta) * 0.16;
       pose.bodyHeave = -Math.cos(theta) * 0.025;
-      pose.bodyPitch = 0.24;
+      pose.bodyPitch = -0.24;
       pose.liftShare = lerp(0.72, 0.28, upBlend);
       return pose;
     }
@@ -373,7 +373,7 @@ export function getWingPose(
       pose.wingTwist = lerp(-0.12, 0.14, upBlend);
       pose.spanBend = Math.sin(theta) * 0.1;
       pose.bodyHeave = -flap * 0.035;
-      pose.bodyPitch = 0.12;
+      pose.bodyPitch = -0.12;
       pose.liftShare = lerp(0.78, 0.22, upBlend);
       return pose;
     }
@@ -397,7 +397,7 @@ export function getWingPose(
         pose.hindFold = foldCycle;
         pose.hindFlap = 0.04 + beatWindow * Math.sin(beatTheta) * 0.48;
         pose.hindPitch = beatWindow * Math.cos(beatTheta) * 0.35;
-        pose.bodyPitch = 0.08;
+        pose.bodyPitch = -0.08;
         pose.liftShare = 0.05 + beatWindow * 0.65;
         return pose;
       }
@@ -410,7 +410,7 @@ export function getWingPose(
       pose.hindPitch = Math.sin(theta) * 0.55;
       pose.hindFold = 0;
       pose.bodyHeave = -Math.cos(theta) * 0.025;
-      pose.bodyPitch = 0.18;
+      pose.bodyPitch = -0.18;
       pose.liftShare = lerp(0.72, 0.28, upBlend);
       return pose;
     }
@@ -425,7 +425,7 @@ export function getWingPose(
       pose.hindSweep = pose.foreSweep;
       pose.hindPitch = pose.forePitch;
       pose.bodyHeave = -flap * 0.04;
-      pose.bodyPitch = 0.22;
+      pose.bodyPitch = -0.22;
       pose.liftShare = 0.45 + 0.45 * Math.pow(Math.max(0, flap), 3);
       return pose;
     }
@@ -440,7 +440,7 @@ export function getWingPose(
       pose.hindSweep = Math.sin(theta * 2) * 0.48; // Wide figure-8 loop
       pose.hindPitch = Math.sin(theta) * 0.95; // High angle of attack (~70-90 deg midstroke)
       pose.bodyHeave = -Math.cos(theta) * 0.035;
-      pose.bodyPitch = 0.38;
+      pose.bodyPitch = -0.34;
       pose.liftShare = 0.6 + 0.25 * Math.pow(Math.cos(theta), 4);
       return pose;
     }

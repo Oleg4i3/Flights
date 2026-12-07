@@ -172,6 +172,7 @@ function createMorphableWing(
     camberAmp?: number;
     twistAmp?: number;
     bendAmp?: number;
+    roundedTip?: boolean;
   } = {},
 ): THREE.BufferGeometry {
   const spanSegs = options.spanSegs ?? 12;
@@ -190,14 +191,22 @@ function createMorphableWing(
 
   for (let i = 0; i <= spanSegs; i++) {
     const u = i / spanSegs;
-    const zLead = leadFn(u);
-    const zTrail = trailFn(u);
-    const zMid = 0.5 * (zLead + zTrail);
+    const uEff = options.roundedTip ? Math.sin(u * Math.PI * 0.5) : u;
+    const rawLead = leadFn(uEff);
+    const rawTrail = trailFn(uEff);
+    const zMid = 0.5 * (rawLead + rawTrail);
+    const tipStart = 0.62;
+    const tipScale =
+      options.roundedTip && uEff > tipStart
+        ? Math.sqrt(Math.max(0, 1 - Math.pow((uEff - tipStart) / (1 - tipStart), 2)))
+        : 1;
+    const zLead = zMid + (rawLead - zMid) * tipScale;
+    const zTrail = zMid + (rawTrail - zMid) * tipScale;
 
     for (let j = 0; j <= chordSegs; j++) {
       const v = j / chordSegs;
       const idx = i * cols + j;
-      const x = sideSign * (spanFn ? spanFn(u, v) : u * spanLen);
+      const x = sideSign * (spanFn ? spanFn(u, v) : uEff * spanLen);
       const z = zLead + (zTrail - zLead) * v;
 
       positions[idx * 3] = x;
@@ -252,6 +261,37 @@ function createMorphableWing(
     bendAmp: options.bendAmp ?? 0.25,
   });
 
+  return geo;
+}
+
+function createCurvedLeadingVein(
+  sideSign: 1 | -1,
+  spanLen: number,
+  leadFn: (u: number) => number,
+  trailFn: (u: number) => number,
+  radius: number,
+  geos: THREE.BufferGeometry[],
+): THREE.TubeGeometry {
+  const pts: THREE.Vector3[] = [];
+  const tipStart = 0.62;
+  const maxU = 0.92;
+  const steps = 10;
+  for (let i = 0; i <= steps; i++) {
+    const u = (i / steps) * maxU;
+    const uEff = Math.sin(u * Math.PI * 0.5);
+    const rawLead = leadFn(uEff);
+    const rawTrail = trailFn(uEff);
+    const zMid = 0.5 * (rawLead + rawTrail);
+    const tipScale =
+      uEff > tipStart
+        ? Math.sqrt(Math.max(0, 1 - Math.pow((uEff - tipStart) / (1 - tipStart), 2)))
+        : 1;
+    const zLead = zMid + (rawLead - zMid) * tipScale;
+    pts.push(new THREE.Vector3(sideSign * uEff * spanLen, 0.007, zLead));
+  }
+  const curve = new THREE.CatmullRomCurve3(pts);
+  const geo = new THREE.TubeGeometry(curve, 16, radius, 6, false);
+  geos.push(geo);
   return geo;
 }
 
@@ -574,14 +614,79 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
   let leftHaltere: THREE.Group | undefined;
   let rightHaltere: THREE.Group | undefined;
 
-  const addEyes = (xOff: number, y: number, z: number, radius = 0.045, customMat?: THREE.Material) => {
+  const addEyes = (xOff: number, y: number, z: number, radius = 0.045, customMat?: THREE.Material, parent: THREE.Group = bodyGroup) => {
     const g = trackGeo(new THREE.SphereGeometry(radius, 14, 10));
     const m = customMat ?? eyeMat;
     const l = new THREE.Mesh(g, m);
     const r = new THREE.Mesh(g, m);
     l.position.set(-xOff, y, z);
     r.position.set(xOff, y, z);
-    bodyGroup.add(l, r);
+    parent.add(l, r);
+  };
+
+  const addSegmentedInsectLeg = (
+    sideSign: -1 | 1,
+    anchor: [number, number, number],
+    spec: {
+      femurVec: [number, number, number];
+      tibiaVec: [number, number, number];
+      tarsusVec?: [number, number, number];
+      femurR1?: number;
+      femurR2?: number;
+      tibiaR?: number;
+    },
+    legMat: THREE.Material,
+    jointMat?: THREE.Material,
+  ) => {
+    const jMat = jointMat ?? legMat;
+    const up = new THREE.Vector3(0, 1, 0);
+    const addSegment = (p0: THREE.Vector3, p1: THREE.Vector3, r0: number, r1: number) => {
+      const dir = new THREE.Vector3().subVectors(p1, p0);
+      const len = dir.length();
+      if (len < 0.002) return;
+      const geo = trackGeo(new THREE.CylinderGeometry(r1, r0, len, 6));
+      const mesh = new THREE.Mesh(geo, legMat);
+      mesh.position.copy(p0).addScaledVector(dir, 0.5);
+      mesh.quaternion.setFromUnitVectors(up, dir.normalize());
+      bodyGroup.add(mesh);
+    };
+
+    const pCoxa = new THREE.Vector3(sideSign * anchor[0], anchor[1], anchor[2]);
+    const pFemurEnd = new THREE.Vector3(
+      pCoxa.x + sideSign * spec.femurVec[0],
+      pCoxa.y + spec.femurVec[1],
+      pCoxa.z + spec.femurVec[2],
+    );
+    const pTibiaEnd = new THREE.Vector3(
+      pFemurEnd.x + sideSign * spec.tibiaVec[0],
+      pFemurEnd.y + spec.tibiaVec[1],
+      pFemurEnd.z + spec.tibiaVec[2],
+    );
+
+    const fR1 = spec.femurR1 ?? 0.014;
+    const fR2 = spec.femurR2 ?? 0.011;
+    const tR = spec.tibiaR ?? 0.0065;
+
+    const coxa = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(fR1 * 1.15, 7, 6)), jMat);
+    coxa.position.copy(pCoxa);
+    const knee = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(fR2 * 1.12, 7, 6)), jMat);
+    knee.position.copy(pFemurEnd);
+    bodyGroup.add(coxa, knee);
+
+    addSegment(pCoxa, pFemurEnd, fR1, fR2);
+    addSegment(pFemurEnd, pTibiaEnd, fR2 * 0.85, tR);
+
+    if (spec.tarsusVec) {
+      const pTarsusEnd = new THREE.Vector3(
+        pTibiaEnd.x + sideSign * spec.tarsusVec[0],
+        pTibiaEnd.y + spec.tarsusVec[1],
+        pTibiaEnd.z + spec.tarsusVec[2],
+      );
+      const ankle = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(tR * 1.15, 6, 5)), jMat);
+      ankle.position.copy(pTibiaEnd);
+      bodyGroup.add(ankle);
+      addSegment(pTibiaEnd, pTarsusEnd, tR, tR * 0.55);
+    }
   };
 
   if (specimenId === 'passer' || specimenId === 'columba') {
@@ -739,49 +844,71 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     gorget.position.set(0, 0.01, 0.27);
     bodyGroup.add(gorget);
 
+    // Counter-tilted head & beak so hummingbird keeps its bill horizontal while torso hovers upright (~61 deg)
+    const headGroup = new THREE.Group();
+    headGroup.position.set(0, 0.07, 0.31);
+    headGroup.rotation.x = 0.98;
+    bodyGroup.add(headGroup);
+
     const head = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.115, 14, 12)), headEmeraldMat);
-    head.position.set(0, 0.1, 0.35);
-    bodyGroup.add(head);
+    head.position.set(0, 0.02, 0.04);
+    headGroup.add(head);
 
     const beakGeo = trackGeo(new THREE.ConeGeometry(0.018, 0.5, 10));
     beakGeo.rotateX(Math.PI / 2);
     const beak = new THREE.Mesh(beakGeo, beakMat);
-    beak.position.set(0, 0.08, 0.66);
-    bodyGroup.add(beak);
-    addEyes(0.082, 0.13, 0.4, 0.026);
+    beak.position.set(0, 0.005, 0.34);
+    headGroup.add(beak);
+    addEyes(0.082, 0.05, 0.09, 0.026, undefined, headGroup);
 
-    // Forked hummingbird tail fan
+    // Tucked tiny hummingbird feet against belly
+    const humFootGeo = trackGeo(new THREE.CylinderGeometry(0.011, 0.008, 0.12, 6));
+    humFootGeo.rotateX(Math.PI / 3);
+    for (const side of [-1, 1]) {
+      const foot = new THREE.Mesh(humFootGeo, beakMat);
+      foot.position.set(side * 0.055, -0.14, -0.06);
+      bodyGroup.add(foot);
+    }
+
+    // Forked hummingbird tail fan (rounded tips)
     const tailGeo = createExtrudedWing([[0, 0], [0.19, -0.42], [0.04, -0.33], [-0.04, -0.33], [-0.19, -0.42]], 0.014, 0.003, geos);
     const tail = new THREE.Mesh(tailGeo, wingMat);
     tail.position.set(0, 0.01, -0.31);
     tail.rotation.x = -0.18;
     bodyGroup.add(tail);
 
-    leftForeShoulder.position.set(-0.125, 0.05, 0.12);
-    rightForeShoulder.position.set(0.125, 0.05, 0.12);
+    // Counter-tilted horizontal stroke plane pivot inside upright torso
+    const strokePlanePivot = new THREE.Group();
+    strokePlanePivot.position.set(0, 0.06, 0.14);
+    strokePlanePivot.rotation.x = 0.96;
+    bodyGroup.add(strokePlanePivot);
 
-    // Dynamic morphable hummingbird swept blade wing (camber, washout twist, elastic tip bend!)
+    bodyGroup.remove(leftForeShoulder, rightForeShoulder);
+    strokePlanePivot.add(leftForeShoulder, rightForeShoulder);
+    leftForeShoulder.position.set(-0.125, 0, 0);
+    rightForeShoulder.position.set(0.125, 0, 0);
+
+    // Dynamic morphable hummingbird rounded-tip swept blade wing
+    const humLeadFn = (u: number) => 0.04 + 0.07 * Math.sin(u * Math.PI * 0.85) - 0.04 * u * u;
+    const humTrailFn = (u: number) => -0.18 - 0.11 * Math.sin(u * Math.PI * 0.6) + 0.08 * u * u;
     for (const side of [-1, 1] as const) {
       const target = side === 1 ? rightForeShoulder : leftForeShoulder;
       const bladeGeo = createMorphableWing(
         side,
         1.22,
-        (u) => 0.04 + 0.07 * Math.sin(u * Math.PI * 0.85) - 0.05 * u * u,
-        (u) => -0.18 - 0.11 * Math.sin(u * Math.PI * 0.6) + 0.1 * u * u,
+        humLeadFn,
+        humTrailFn,
         undefined,
         geos,
         morphWings,
-        { spanSegs: 12, chordSegs: 6, camberAmp: 0.24, twistAmp: 1.0, bendAmp: 0.32 },
+        { spanSegs: 14, chordSegs: 6, camberAmp: 0.24, twistAmp: 1.0, bendAmp: 0.32, roundedTip: true },
       );
       const wing = new THREE.Mesh(bladeGeo, wingMat);
       wing.castShadow = true;
       target.add(wing);
 
-      const sparGeo = trackGeo(new THREE.CylinderGeometry(0.014, 0.006, 0.72, 6));
-      sparGeo.rotateZ(Math.PI / 2);
-      const spar = new THREE.Mesh(sparGeo, boneMat);
-      spar.position.set(side * 0.36, 0.008, 0.06);
-      target.add(spar);
+      const sparGeo = createCurvedLeadingVein(side, 0.95, humLeadFn, humTrailFn, 0.011, geos);
+      target.add(new THREE.Mesh(sparGeo, boneMat));
     }
   } else if (specimenId === 'hawkmoth') {
     const bodyMat = trackMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72 }));
@@ -826,33 +953,45 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
       bodyGroup.add(ant);
     }
 
+    // Tucked segmented hawkmoth flight legs
+    for (const side of [-1, 1] as const) {
+      addSegmentedInsectLeg(side, [0.09, -0.1, 0.2], { femurVec: [0.06, -0.09, 0.06], tibiaVec: [-0.02, -0.07, -0.12], tarsusVec: [-0.01, -0.03, -0.07], femurR1: 0.013, femurR2: 0.01, tibiaR: 0.006 }, headMat);
+      addSegmentedInsectLeg(side, [0.1, -0.11, 0.09], { femurVec: [0.07, -0.1, -0.04], tibiaVec: [-0.02, -0.06, -0.15], tarsusVec: [-0.01, -0.02, -0.07], femurR1: 0.013, femurR2: 0.01, tibiaR: 0.006 }, headMat);
+      addSegmentedInsectLeg(side, [0.09, -0.1, -0.02], { femurVec: [0.06, -0.09, -0.1], tibiaVec: [-0.02, -0.05, -0.16], tarsusVec: [-0.01, -0.02, -0.07], femurR1: 0.013, femurR2: 0.01, tibiaR: 0.006 }, headMat);
+    }
+
     leftForeShoulder.position.set(-0.14, 0.06, 0.16);
     rightForeShoulder.position.set(0.14, 0.06, 0.16);
 
+    const hawkLeadFn = (u: number) => 0.05 + 0.11 * u - 0.04 * u * u;
+    const hawkTrailFn = (u: number) => -0.32 + 0.05 * u;
+    const hawkHindLeadFn = (u: number) => -0.18 - 0.04 * u;
+    const hawkHindTrailFn = (u: number) => -0.52 + 0.11 * u * u;
+
     for (const side of [-1, 1] as const) {
       const target = side === 1 ? rightForeShoulder : leftForeShoulder;
-      // Morphable swept forewing (pronounced spanwise bend, washout twist, camber!)
+      // Morphable swept rounded-tip forewing
       const foreGeo = createMorphableWing(
         side,
         1.22,
-        (u) => 0.05 + 0.11 * u - 0.04 * u * u,
-        (u) => -0.32 + 0.06 * u,
+        hawkLeadFn,
+        hawkTrailFn,
         undefined,
         geos,
         morphWings,
-        { spanSegs: 12, chordSegs: 6, camberAmp: 0.28, twistAmp: 1.0, bendAmp: 0.42 },
+        { spanSegs: 14, chordSegs: 6, camberAmp: 0.28, twistAmp: 1.0, bendAmp: 0.42, roundedTip: true },
       );
       target.add(new THREE.Mesh(foreGeo, wingMat));
 
       const hindGeo = createMorphableWing(
         side,
         0.68,
-        (u) => -0.18 - 0.04 * u,
-        (u) => -0.52 + 0.12 * u * u,
+        hawkHindLeadFn,
+        hawkHindTrailFn,
         undefined,
         geos,
         morphWings,
-        { spanSegs: 8, chordSegs: 4, camberAmp: 0.22, twistAmp: 0.8, bendAmp: 0.3 },
+        { spanSegs: 10, chordSegs: 5, camberAmp: 0.22, twistAmp: 0.8, bendAmp: 0.3, roundedTip: true },
       );
       target.add(new THREE.Mesh(hindGeo, hindWingMat));
     }
@@ -1124,6 +1263,13 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     }
     bodyGroup.add(new THREE.Mesh(createSculptedBody(abdStations, 12, geos), abdMat));
 
+    // Segmented dragonfly legs forming forward predatory basket
+    for (const side of [-1, 1] as const) {
+      addSegmentedInsectLeg(side, [0.09, -0.09, 0.14], { femurVec: [0.07, -0.08, 0.14], tibiaVec: [-0.03, -0.11, 0.15], tarsusVec: [-0.02, -0.02, 0.08], femurR1: 0.012, femurR2: 0.009, tibiaR: 0.006 }, boneMat, thoraxMat);
+      addSegmentedInsectLeg(side, [0.1, -0.1, 0.04], { femurVec: [0.09, -0.1, 0.11], tibiaVec: [-0.03, -0.12, 0.14], tarsusVec: [-0.02, -0.02, 0.08], femurR1: 0.012, femurR2: 0.009, tibiaR: 0.006 }, boneMat, thoraxMat);
+      addSegmentedInsectLeg(side, [0.09, -0.1, -0.06], { femurVec: [0.1, -0.12, 0.06], tibiaVec: [-0.03, -0.13, 0.12], tarsusVec: [-0.02, -0.02, 0.08], femurR1: 0.012, femurR2: 0.009, tibiaR: 0.006 }, boneMat, thoraxMat);
+    }
+
     leftForeShoulder.position.set(-0.13, 0.08, 0.08);
     rightForeShoulder.position.set(0.13, 0.08, 0.08);
     leftHindPivot = new THREE.Group();
@@ -1132,42 +1278,39 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     rightHindPivot.position.set(0.13, 0.06, -0.1);
     bodyGroup.add(leftHindPivot, rightHindPivot);
 
+    const dragForeLead = (u: number) => 0.03 + 0.02 * Math.sin(u * Math.PI * 0.7);
+    const dragForeTrail = (u: number) => -0.11 - 0.08 * Math.sin(u * Math.PI * 0.8);
+    const dragHindLead = (u: number) => 0.02 + 0.015 * Math.sin(u * Math.PI * 0.7);
+    const dragHindTrail = (u: number) => -0.25 + 0.08 * u;
+
     for (const side of [-1, 1] as const) {
       const fTarget = side === 1 ? rightForeShoulder : leftForeShoulder;
       const foreGeo = createMorphableWing(
         side,
         1.44,
-        (u) => 0.03 + 0.01 * u,
-        (u) => -0.1 - 0.07 * Math.sin(u * Math.PI * 0.8),
+        dragForeLead,
+        dragForeTrail,
         undefined,
         geos,
         morphWings,
-        { spanSegs: 10, chordSegs: 4, camberAmp: 0.14, twistAmp: 0.65, bendAmp: 0.2 },
+        { spanSegs: 14, chordSegs: 5, camberAmp: 0.14, twistAmp: 0.65, bendAmp: 0.2, roundedTip: true },
       );
       fTarget.add(new THREE.Mesh(foreGeo, wingMat));
-      const fVeinGeo = trackGeo(new THREE.CylinderGeometry(0.011, 0.006, 1.43, 6));
-      fVeinGeo.rotateZ(Math.PI / 2);
-      const fVein = new THREE.Mesh(fVeinGeo, boneMat);
-      fVein.position.set(side * 0.71, 0.008, 0.03);
-      fTarget.add(fVein);
+      fTarget.add(new THREE.Mesh(createCurvedLeadingVein(side, 1.44, dragForeLead, dragForeTrail, 0.0085, geos), boneMat));
 
       const hTarget = side === 1 ? rightHindPivot : leftHindPivot;
       const hindGeo = createMorphableWing(
         side,
         1.38,
-        (u) => 0.02,
-        (u) => -0.26 + 0.11 * u,
+        dragHindLead,
+        dragHindTrail,
         undefined,
         geos,
         morphWings,
-        { spanSegs: 10, chordSegs: 4, camberAmp: 0.14, twistAmp: 0.65, bendAmp: 0.2 },
+        { spanSegs: 14, chordSegs: 5, camberAmp: 0.14, twistAmp: 0.65, bendAmp: 0.2, roundedTip: true },
       );
       hTarget.add(new THREE.Mesh(hindGeo, wingMat));
-      const hVeinGeo = trackGeo(new THREE.CylinderGeometry(0.011, 0.006, 1.37, 6));
-      hVeinGeo.rotateZ(Math.PI / 2);
-      const hVein = new THREE.Mesh(hVeinGeo, boneMat);
-      hVein.position.set(side * 0.68, 0.008, 0.015);
-      hTarget.add(hVein);
+      hTarget.add(new THREE.Mesh(createCurvedLeadingVein(side, 1.38, dragHindLead, dragHindTrail, 0.0085, geos), boneMat));
     }
   } else if (specimenId === 'bee') {
     const thoraxMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x292524, roughness: 0.85 }));
@@ -1220,52 +1363,45 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     ];
     bodyGroup.add(new THREE.Mesh(createSculptedBody(beeAbdStations, 20, geos), abdMat));
 
-    // Tucked bee legs
-    const legGeo = trackGeo(new THREE.CylinderGeometry(0.015, 0.01, 0.22, 6));
-    legGeo.rotateX(Math.PI / 4);
-    for (const side of [-1, 1]) {
-      for (const lz of [0.18, 0.05, -0.08]) {
-        const l = new THREE.Mesh(legGeo, thoraxMat);
-        l.position.set(side * 0.15, -0.16, lz);
-        l.rotation.z = side * 0.28;
-        bodyGroup.add(l);
-      }
+    // Segmented bee legs (fore, mid, and broader hind legs)
+    for (const side of [-1, 1] as const) {
+      addSegmentedInsectLeg(side, [0.11, -0.12, 0.22], { femurVec: [0.09, -0.1, 0.05], tibiaVec: [-0.02, -0.11, -0.05], tarsusVec: [-0.01, -0.04, -0.07], femurR1: 0.015, femurR2: 0.012, tibiaR: 0.008 }, thoraxMat, goldMat);
+      addSegmentedInsectLeg(side, [0.13, -0.13, 0.11], { femurVec: [0.12, -0.11, -0.05], tibiaVec: [-0.02, -0.12, -0.08], tarsusVec: [0.01, -0.04, -0.08], femurR1: 0.016, femurR2: 0.013, tibiaR: 0.0085 }, thoraxMat, goldMat);
+      addSegmentedInsectLeg(side, [0.12, -0.13, -0.01], { femurVec: [0.13, -0.12, -0.14], tibiaVec: [-0.02, -0.14, -0.15], tarsusVec: [0.02, -0.05, -0.09], femurR1: 0.02, femurR2: 0.017, tibiaR: 0.011 }, thoraxMat, goldMat);
     }
 
     leftForeShoulder.position.set(-0.18, 0.1, 0.12);
     rightForeShoulder.position.set(0.18, 0.1, 0.12);
 
-    const beeLeadGeo = trackGeo(new THREE.CylinderGeometry(0.011, 0.006, 1.16, 6));
-    beeLeadGeo.rotateZ(Math.PI / 2);
-    const beeSeamGeo = trackGeo(new THREE.CylinderGeometry(0.008, 0.005, 0.84, 6));
-    beeSeamGeo.rotateZ(Math.PI / 2);
+    const beeForeLead = (u: number) => 0.04 + 0.02 * Math.sin(u * Math.PI * 0.6);
+    const beeForeTrail = (u: number) => -0.19 - 0.04 * Math.sin(u * Math.PI);
+    const beeHindLead = (u: number) => -0.18;
+    const beeHindTrail = (u: number) => -0.35 + 0.04 * u;
 
     for (const side of [-1, 1] as const) {
       const target = side === 1 ? rightForeShoulder : leftForeShoulder;
       const foreGeo = createMorphableWing(
         side,
         1.16,
-        (u) => 0.04 + 0.01 * u,
-        (u) => -0.18 - 0.03 * Math.sin(u * Math.PI),
+        beeForeLead,
+        beeForeTrail,
         undefined,
         geos,
         morphWings,
-        { spanSegs: 10, chordSegs: 4, camberAmp: 0.18, twistAmp: 0.85, bendAmp: 0.25 },
+        { spanSegs: 14, chordSegs: 5, camberAmp: 0.18, twistAmp: 0.85, bendAmp: 0.25, roundedTip: true },
       );
       const hindGeo = createMorphableWing(
         side,
         0.84,
-        (u) => -0.18,
-        (u) => -0.34 + 0.05 * u,
+        beeHindLead,
+        beeHindTrail,
         undefined,
         geos,
         morphWings,
-        { spanSegs: 8, chordSegs: 4, camberAmp: 0.15, twistAmp: 0.7, bendAmp: 0.18 },
+        { spanSegs: 12, chordSegs: 4, camberAmp: 0.15, twistAmp: 0.7, bendAmp: 0.18, roundedTip: true },
       );
-      const lead = new THREE.Mesh(beeLeadGeo, boneMat);
-      lead.position.set(side * 0.58, 0.008, 0.04);
-      const seam = new THREE.Mesh(beeSeamGeo, goldMat);
-      seam.position.set(side * 0.42, 0.008, -0.185);
+      const lead = new THREE.Mesh(createCurvedLeadingVein(side, 1.16, beeForeLead, beeForeTrail, 0.0085, geos), boneMat);
+      const seam = new THREE.Mesh(createCurvedLeadingVein(side, 0.82, beeHindLead, beeHindTrail, 0.0065, geos), goldMat);
       target.add(new THREE.Mesh(foreGeo, wingMat), new THREE.Mesh(hindGeo, wingMat), lead, seam);
     }
   } else if (specimenId === 'fly' || specimenId === 'mosquito' || specimenId === 'strepsiptera') {
@@ -1338,14 +1474,11 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
       }
       bodyGroup.add(new THREE.Mesh(createSculptedBody(mosqAbd, 12, geos), bodyMat));
 
-      // Long trailing mosquito legs
-      const legGeo = trackGeo(new THREE.CylinderGeometry(0.006, 0.004, 0.72, 5));
-      legGeo.rotateX(Math.PI / 3);
-      for (const side of [-1, 1]) {
-        const l = new THREE.Mesh(legGeo, headMat);
-        l.position.set(side * 0.16, -0.22, -0.3);
-        l.rotation.z = side * 0.24;
-        bodyGroup.add(l);
+      // 6 long delicate segmented mosquito legs trailing in flight
+      for (const side of [-1, 1] as const) {
+        addSegmentedInsectLeg(side, [0.06, -0.08, 0.16], { femurVec: [0.16, -0.05, 0.16], tibiaVec: [0.08, -0.24, 0.14], tarsusVec: [0.03, -0.12, 0.05], femurR1: 0.007, femurR2: 0.0055, tibiaR: 0.004 }, headMat);
+        addSegmentedInsectLeg(side, [0.07, -0.09, 0.08], { femurVec: [0.22, -0.08, -0.05], tibiaVec: [0.1, -0.28, -0.15], tarsusVec: [0.04, -0.14, -0.09], femurR1: 0.007, femurR2: 0.0055, tibiaR: 0.004 }, headMat);
+        addSegmentedInsectLeg(side, [0.06, -0.09, 0.0], { femurVec: [0.18, -0.09, -0.24], tibiaVec: [0.08, -0.24, -0.34], tarsusVec: [0.05, -0.1, -0.2], femurR1: 0.007, femurR2: 0.0055, tibiaR: 0.004 }, headMat);
       }
     } else {
       const flyAbd: BodyStation[] = [
@@ -1356,6 +1489,13 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
         { z: -0.04, rx: 0.07, ry: 0.06, yOff: -0.01, color: 0x334155 },
       ];
       bodyGroup.add(new THREE.Mesh(createSculptedBody(flyAbd, 16, geos), bodyMat));
+
+      // 6 segmented fly / strepsipteran legs
+      for (const side of [-1, 1] as const) {
+        addSegmentedInsectLeg(side, [0.09, -0.11, 0.19], { femurVec: [0.09, -0.08, 0.07], tibiaVec: [-0.02, -0.11, -0.04], tarsusVec: [0.02, -0.03, 0.07], femurR1: 0.012, femurR2: 0.009, tibiaR: 0.006 }, headMat);
+        addSegmentedInsectLeg(side, [0.1, -0.12, 0.09], { femurVec: [0.11, -0.1, -0.04], tibiaVec: [-0.02, -0.12, -0.08], tarsusVec: [0.02, -0.03, -0.08], femurR1: 0.012, femurR2: 0.009, tibiaR: 0.006 }, headMat);
+        addSegmentedInsectLeg(side, [0.09, -0.11, -0.02], { femurVec: [0.11, -0.1, -0.12], tibiaVec: [-0.02, -0.13, -0.15], tarsusVec: [0.02, -0.04, -0.1], femurR1: 0.013, femurR2: 0.01, tibiaR: 0.0065 }, headMat);
+      }
     }
 
     const buildHaltere = (sideSign: number) => {
@@ -1383,62 +1523,48 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
       rightHindPivot.position.set(0.14, 0.06, -0.08);
       bodyGroup.add(leftHindPivot, rightHindPivot);
 
+      const strepLead = (u: number) => 0.04 + 0.13 * u;
+      const strepTrail = (u: number) => -0.25 - 0.36 * Math.sin(u * Math.PI * 0.8);
+
       for (const side of [-1, 1] as const) {
         const target = side === 1 ? rightHindPivot : leftHindPivot;
         const fanGeo = createMorphableWing(
           side,
           1.2,
-          (u) => 0.04 + 0.14 * u,
-          (u) => -0.25 - 0.36 * Math.sin(u * Math.PI * 0.8),
+          strepLead,
+          strepTrail,
           undefined,
           geos,
           morphWings,
-          { spanSegs: 10, chordSegs: 5, camberAmp: 0.22, twistAmp: 0.85, bendAmp: 0.26 },
+          { spanSegs: 14, chordSegs: 5, camberAmp: 0.22, twistAmp: 0.85, bendAmp: 0.26, roundedTip: true },
         );
         target.add(new THREE.Mesh(fanGeo, wingMat));
-
-        const strepLeadGeo = trackGeo(new THREE.CylinderGeometry(0.011, 0.006, 1.18, 6));
-        strepLeadGeo.rotateZ(Math.PI / 2);
-        const strepRadialGeo = trackGeo(new THREE.CylinderGeometry(0.008, 0.004, 1.1, 6));
-        strepRadialGeo.rotateZ(Math.PI / 2);
-        const lead = new THREE.Mesh(strepLeadGeo, boneMat);
-        lead.position.set(side * 0.59, 0.008, 0.11);
-        lead.rotation.y = side * 0.11;
-        const rad = new THREE.Mesh(strepRadialGeo, boneMat);
-        rad.position.set(side * 0.54, 0.008, -0.15);
-        rad.rotation.y = -side * 0.22;
-        target.add(lead, rad);
+        target.add(new THREE.Mesh(createCurvedLeadingVein(side, 1.2, strepLead, strepTrail, 0.008, geos), boneMat));
       }
     } else {
       leftForeShoulder.position.set(-0.15, 0.09, 0.12);
       rightForeShoulder.position.set(0.15, 0.09, 0.12);
 
+      const dipLead = (u: number) => 0.035 + 0.04 * u;
+      const dipTrail = isMosq
+        ? (u: number) => -0.13 - 0.04 * Math.sin(u * Math.PI)
+        : (u: number) => -0.2 - 0.15 * Math.sin(u * Math.PI * 0.8);
+
       for (const side of [-1, 1] as const) {
         const target = side === 1 ? rightForeShoulder : leftForeShoulder;
+        const spanLen = isMosq ? 1.24 : 1.22;
         const wGeo = createMorphableWing(
           side,
-          isMosq ? 1.24 : 1.22,
-          (u) => 0.035 + 0.04 * u,
-          isMosq
-            ? (u) => -0.12 - 0.03 * Math.sin(u * Math.PI)
-            : (u) => -0.2 - 0.14 * Math.sin(u * Math.PI * 0.8),
+          spanLen,
+          dipLead,
+          dipTrail,
           undefined,
           geos,
           morphWings,
-          { spanSegs: 10, chordSegs: 5, camberAmp: 0.18, twistAmp: 0.8, bendAmp: 0.2 },
+          { spanSegs: 14, chordSegs: 5, camberAmp: 0.18, twistAmp: 0.8, bendAmp: 0.2, roundedTip: true },
         );
         target.add(new THREE.Mesh(wGeo, wingMat));
-
-        const dipLeadGeo = trackGeo(new THREE.CylinderGeometry(0.011, 0.006, 1.2, 6));
-        dipLeadGeo.rotateZ(Math.PI / 2);
-        const dipSubGeo = trackGeo(new THREE.CylinderGeometry(0.007, 0.004, 1.05, 6));
-        dipSubGeo.rotateZ(Math.PI / 2);
-        const lead = new THREE.Mesh(dipLeadGeo, boneMat);
-        lead.position.set(side * 0.6, 0.008, 0.05);
-        const sub = new THREE.Mesh(dipSubGeo, boneMat);
-        sub.position.set(side * 0.52, 0.008, -0.07);
-        sub.rotation.y = -side * 0.11;
-        target.add(lead, sub);
+        target.add(new THREE.Mesh(createCurvedLeadingVein(side, spanLen, dipLead, dipTrail, 0.008, geos), boneMat));
       }
 
       leftHaltere = buildHaltere(-1);
@@ -1492,6 +1618,12 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
       bodyGroup.add(ant, club);
     }
 
+    // Tucked segmented butterfly legs
+    for (const side of [-1, 1] as const) {
+      addSegmentedInsectLeg(side, [0.05, -0.06, 0.18], { femurVec: [0.05, -0.07, 0.04], tibiaVec: [-0.01, -0.06, -0.08], tarsusVec: [0, -0.02, -0.05], femurR1: 0.009, femurR2: 0.007, tibiaR: 0.0045 }, headMat);
+      addSegmentedInsectLeg(side, [0.055, -0.07, 0.05], { femurVec: [0.06, -0.07, -0.04], tibiaVec: [-0.01, -0.06, -0.1], tarsusVec: [0, -0.02, -0.06], femurR1: 0.009, femurR2: 0.007, tibiaR: 0.0045 }, headMat);
+    }
+
     leftForeShoulder.position.set(-0.075, 0.055, 0.14);
     rightForeShoulder.position.set(0.075, 0.055, 0.14);
     leftHindPivot = new THREE.Group();
@@ -1534,14 +1666,21 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     const isCetonia = specimenId === 'cetonia';
     const shellMat = trackMat(
       new THREE.MeshPhysicalMaterial({
-        color: isCetonia ? 0x059669 : 0x92400e,
-        roughness: isCetonia ? 0.18 : 0.32,
-        metalness: isCetonia ? 0.68 : 0.18,
+        color: isCetonia ? 0x059669 : 0x7c2d12,
+        roughness: isCetonia ? 0.18 : 0.28,
+        metalness: isCetonia ? 0.68 : 0.22,
         clearcoat: 0.85,
         side: THREE.DoubleSide,
       }),
     );
-    const bodyMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1c1917, roughness: 0.65 }));
+    const bodyMat = trackMat(new THREE.MeshStandardMaterial({ color: isCetonia ? 0x1c1917 : 0x261a14, roughness: 0.58 }));
+    const antlerMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x6b1d0c,
+        roughness: 0.32,
+        metalness: 0.18,
+      }),
+    );
     const wingMat = trackMat(
       new THREE.MeshPhysicalMaterial({
         color: 0xd97706,
@@ -1552,8 +1691,8 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
       }),
     );
 
-    const pronotum = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.26, 16, 12)), shellMat);
-    pronotum.scale.set(1.05, 0.72, 0.85);
+    const pronotum = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.26, 16, 12)), isCetonia ? shellMat : bodyMat);
+    pronotum.scale.set(isCetonia ? 1.05 : 1.15, 0.72, 0.85);
     pronotum.position.set(0, 0.02, 0.24);
     bodyGroup.add(pronotum);
 
@@ -1562,19 +1701,56 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     abd.position.set(0, -0.04, -0.18);
     bodyGroup.add(abd);
 
-    const head = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.14, 12, 10)), bodyMat);
-    head.position.set(0, 0.0, 0.48);
+    const head = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(isCetonia ? 0.14 : 0.17, 14, 12)), bodyMat);
+    head.scale.set(isCetonia ? 1.0 : 1.25, 0.72, 0.88);
+    head.position.set(0, 0.01, 0.48);
     bodyGroup.add(head);
-    addEyes(0.1, 0.02, 0.52, 0.035);
+    addEyes(isCetonia ? 0.1 : 0.16, 0.025, 0.51, 0.036);
 
-    // Lamellate scarab antennae + tucked legs
-    const antGeo = trackGeo(new THREE.CylinderGeometry(0.008, 0.006, 0.18, 6));
-    antGeo.rotateZ(Math.PI / 3);
+    // Antennae
+    const antGeo = trackGeo(new THREE.CylinderGeometry(0.008, 0.006, 0.22, 6));
+    antGeo.rotateZ(Math.PI / 2.6);
     for (const side of [-1, 1]) {
       const ant = new THREE.Mesh(antGeo, bodyMat);
-      ant.position.set(side * 0.14, 0.02, 0.56);
-      ant.rotation.y = side * 0.3;
+      ant.position.set(side * 0.2, 0.01, 0.56);
+      ant.rotation.y = side * 0.42;
       bodyGroup.add(ant);
+    }
+
+    // Prominent forked stag-beetle antlers (Lucanus cervus)
+    if (!isCetonia) {
+      for (const side of [-1, 1] as const) {
+        const antlerCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(side * 0.09, 0.01, 0.56),
+          new THREE.Vector3(side * 0.22, 0.035, 0.74),
+          new THREE.Vector3(side * 0.23, 0.06, 0.96),
+          new THREE.Vector3(side * 0.12, 0.08, 1.13),
+          new THREE.Vector3(side * 0.04, 0.085, 1.16),
+        ]);
+        const antlerMesh = new THREE.Mesh(trackGeo(new THREE.TubeGeometry(antlerCurve, 20, 0.025, 8, false)), antlerMat);
+        bodyGroup.add(antlerMesh);
+
+        // Inner median antler tooth
+        const innerTooth = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(side * 0.22, 0.055, 0.89),
+          new THREE.Vector3(side * 0.12, 0.065, 0.94),
+        ]);
+        bodyGroup.add(new THREE.Mesh(trackGeo(new THREE.TubeGeometry(innerTooth, 6, 0.016, 6, false)), antlerMat));
+
+        // Upper apical fork tine
+        const forkTine = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(side * 0.16, 0.075, 1.07),
+          new THREE.Vector3(side * 0.13, 0.115, 1.2),
+        ]);
+        bodyGroup.add(new THREE.Mesh(trackGeo(new THREE.TubeGeometry(forkTine, 6, 0.016, 6, false)), antlerMat));
+      }
+    }
+
+    // 6 segmented beetle legs (spread forelegs + mid + hind legs)
+    for (const side of [-1, 1] as const) {
+      addSegmentedInsectLeg(side, [0.16, -0.07, 0.28], { femurVec: [0.22, -0.05, 0.16], tibiaVec: [0.06, -0.1, 0.24], tarsusVec: [0.06, -0.03, 0.09], femurR1: 0.024, femurR2: 0.018, tibiaR: 0.012 }, bodyMat);
+      addSegmentedInsectLeg(side, [0.18, -0.09, 0.04], { femurVec: [0.24, -0.08, -0.04], tibiaVec: [0.05, -0.14, -0.14], tarsusVec: [0.06, -0.03, -0.08], femurR1: 0.024, femurR2: 0.018, tibiaR: 0.012 }, bodyMat);
+      addSegmentedInsectLeg(side, [0.16, -0.1, -0.18], { femurVec: [0.18, -0.1, -0.22], tibiaVec: [0.02, -0.16, -0.28], tarsusVec: [0.04, -0.04, -0.1], femurR1: 0.026, femurR2: 0.019, tibiaR: 0.012 }, bodyMat);
     }
 
     // Two-stage nested glider elytra hinges (Yaw outward -> Dihedral lift & Glider angle-of-attack!)
@@ -1602,23 +1778,22 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     rightHindPivot.position.set(0.2, 0.03, 0.04);
     bodyGroup.add(leftHindPivot, rightHindPivot);
 
-    const bLeadGeo = trackGeo(new THREE.CylinderGeometry(0.013, 0.007, 1.24, 6));
-    bLeadGeo.rotateZ(Math.PI / 2);
+    const beetleHindLead = (u: number) => 0.03 + 0.025 * Math.sin(u * Math.PI * 0.7);
+    const beetleHindTrail = (u: number) => -0.14 - 0.25 * Math.sin(u * Math.PI * 0.78);
 
     for (const side of [-1, 1] as const) {
       const target = side === 1 ? rightHindPivot : leftHindPivot;
       const hindGeo = createMorphableWing(
         side,
         1.26,
-        (u) => 0.03 + 0.02 * u,
-        (u) => -0.14 - 0.24 * Math.sin(u * Math.PI * 0.78),
+        beetleHindLead,
+        beetleHindTrail,
         undefined,
         geos,
         morphWings,
-        { spanSegs: 10, chordSegs: 5, camberAmp: 0.2, twistAmp: 0.9, bendAmp: 0.28 },
+        { spanSegs: 14, chordSegs: 5, camberAmp: 0.2, twistAmp: 0.9, bendAmp: 0.28, roundedTip: true },
       );
-      const bVein = new THREE.Mesh(bLeadGeo, boneMat);
-      bVein.position.set(side * 0.62, 0.008, 0.035);
+      const bVein = new THREE.Mesh(createCurvedLeadingVein(side, 1.26, beetleHindLead, beetleHindTrail, 0.009, geos), boneMat);
       target.add(new THREE.Mesh(hindGeo, wingMat), bVein);
     }
   } else if (specimenId === 'locust' || specimenId === 'earwig') {
@@ -1719,54 +1894,63 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
       cR.rotation.z = -Math.PI * 0.4;
       cR.position.set(0.02, 0, -0.55);
       bodyGroup.add(cL, cR);
+
+      // 6 segmented earwig legs
+      for (const side of [-1, 1] as const) {
+        addSegmentedInsectLeg(side, [0.06, -0.06, 0.28], { femurVec: [0.07, -0.05, 0.08], tibiaVec: [0.01, -0.09, 0.05], tarsusVec: [0.02, -0.02, 0.05], femurR1: 0.011, femurR2: 0.008, tibiaR: 0.005 }, headMat);
+        addSegmentedInsectLeg(side, [0.07, -0.06, 0.14], { femurVec: [0.09, -0.06, -0.02], tibiaVec: [0.01, -0.1, -0.06], tarsusVec: [0.02, -0.02, -0.05], femurR1: 0.011, femurR2: 0.008, tibiaR: 0.005 }, headMat);
+        addSegmentedInsectLeg(side, [0.07, -0.06, 0.0], { femurVec: [0.08, -0.07, -0.08], tibiaVec: [0.01, -0.11, -0.1], tarsusVec: [0.02, -0.02, -0.06], femurR1: 0.011, femurR2: 0.008, tibiaR: 0.005 }, headMat);
+      }
     } else {
-      // Sculpted locust jumping hind legs (stout tapered femur angled up-back + slender tibia angled down-back)
-      const femurGeo = trackGeo(new THREE.ConeGeometry(0.058, 0.56, 8));
-      femurGeo.rotateX(-Math.PI / 2.6);
-      const tibiaGeo = trackGeo(new THREE.CylinderGeometry(0.015, 0.009, 0.56, 6));
-      tibiaGeo.rotateX(Math.PI / 3.2);
-      for (const side of [-1, 1]) {
-        const femur = new THREE.Mesh(femurGeo, headMat);
-        femur.position.set(side * 0.175, 0.01, -0.24);
-        const tibia = new THREE.Mesh(tibiaGeo, veinMat);
-        tibia.position.set(side * 0.185, -0.14, -0.48);
-        bodyGroup.add(femur, tibia);
+      // Sculpted locust forelegs, midlegs + stout segmented jumping hind legs
+      for (const side of [-1, 1] as const) {
+        addSegmentedInsectLeg(side, [0.09, -0.09, 0.34], { femurVec: [0.07, -0.07, 0.08], tibiaVec: [-0.02, -0.1, -0.03], tarsusVec: [0.01, -0.02, 0.06], femurR1: 0.014, femurR2: 0.011, tibiaR: 0.007 }, headMat);
+        addSegmentedInsectLeg(side, [0.1, -0.1, 0.2], { femurVec: [0.09, -0.08, -0.03], tibiaVec: [-0.02, -0.11, -0.07], tarsusVec: [0.01, -0.02, -0.07], femurR1: 0.014, femurR2: 0.011, tibiaR: 0.007 }, headMat);
+        addSegmentedInsectLeg(side, [0.11, -0.06, 0.02], { femurVec: [0.08, 0.15, -0.44], tibiaVec: [0.01, -0.26, -0.42], tarsusVec: [0.01, -0.03, -0.12], femurR1: 0.044, femurR2: 0.02, tibiaR: 0.01 }, headMat, veinMat);
       }
     }
 
     if (isEarwig) {
       leftElytra = new THREE.Group();
       rightElytra = new THREE.Group();
-      leftElytra.position.set(-0.04, 0.11, 0.22);
-      rightElytra.position.set(0.04, 0.11, 0.22);
+      leftElytra.position.set(-0.02, 0.09, 0.22);
+      rightElytra.position.set(0.02, 0.09, 0.22);
       bodyGroup.add(leftElytra, rightElytra);
       leftElytraPitch = new THREE.Group();
       rightElytraPitch = new THREE.Group();
       leftElytra.add(leftElytraPitch);
       rightElytra.add(rightElytraPitch);
-      const tGeo = trackGeo(new THREE.BoxGeometry(0.14, 0.025, 0.24));
-      const tR = new THREE.Mesh(tGeo, tegMat);
-      tR.position.set(0.04, 0, -0.1);
-      const tL = new THREE.Mesh(tGeo, tegMat);
-      tL.position.set(-0.04, 0, -0.1);
-      rightElytraPitch.add(tR);
-      leftElytraPitch.add(tL);
+      const earElyR = createElytronShell(1, 0.26, 0.12, 0.06, geos);
+      const earElyL = createElytronShell(-1, 0.26, 0.12, 0.06, geos);
+      rightElytraPitch.add(new THREE.Mesh(earElyR, tegMat));
+      leftElytraPitch.add(new THREE.Mesh(earElyL, tegMat));
     } else {
       leftForeShoulder.position.set(-0.12, 0.1, 0.24);
       rightForeShoulder.position.set(0.12, 0.1, 0.24);
-      const tegGeoR = createExtrudedWing([[0, 0.04], [1.34, 0.03], [1.3, -0.14], [0, -0.14]], 0.014, 0, geos);
+
+      const tegShapeR = new THREE.Shape();
+      tegShapeR.moveTo(0, 0.035);
+      tegShapeR.quadraticCurveTo(0.75, 0.055, 1.24, 0.0);
+      tegShapeR.quadraticCurveTo(1.38, -0.055, 1.24, -0.125);
+      tegShapeR.quadraticCurveTo(0.7, -0.15, 0, -0.13);
+      tegShapeR.closePath();
+
+      const tegGeoR = trackGeo(
+        new THREE.ExtrudeGeometry(tegShapeR, { depth: 0.014, bevelEnabled: false, curveSegments: 16 }),
+      );
+      tegGeoR.rotateX(Math.PI / 2);
       const tegGeoL = tegGeoR.clone();
       tegGeoL.scale(-1, 1, 1);
       geos.push(tegGeoL);
       rightForeShoulder.add(new THREE.Mesh(tegGeoR, tegMat));
       leftForeShoulder.add(new THREE.Mesh(tegGeoL, tegMat));
 
-      const tegVeinGeo = trackGeo(new THREE.CylinderGeometry(0.012, 0.008, 1.32, 6));
+      const tegVeinGeo = trackGeo(new THREE.CylinderGeometry(0.01, 0.006, 1.24, 6));
       tegVeinGeo.rotateZ(Math.PI / 2);
       const tvR = new THREE.Mesh(tegVeinGeo, veinMat);
-      tvR.position.set(0.66, 0.008, 0.03);
+      tvR.position.set(0.62, 0.008, 0.025);
       const tvL = new THREE.Mesh(tegVeinGeo, veinMat);
-      tvL.position.set(-0.66, 0.008, 0.03);
+      tvL.position.set(-0.62, 0.008, 0.025);
       rightForeShoulder.add(tvR);
       leftForeShoulder.add(tvL);
     }
@@ -1778,19 +1962,29 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     bodyGroup.add(leftHindPivot, rightHindPivot);
 
     const numPleats = 5;
-    const pleatGeoR = createExtrudedWing([[0, 0.01], [1.24, 0.04], [1.14, -0.28], [0, -0.09]], 0.008, 0, geos);
+    const pleatShapeR = new THREE.Shape();
+    pleatShapeR.moveTo(0, 0.01);
+    pleatShapeR.quadraticCurveTo(0.68, 0.04, 1.18, 0.0);
+    pleatShapeR.quadraticCurveTo(1.3, -0.12, 1.1, -0.27);
+    pleatShapeR.quadraticCurveTo(0.55, -0.18, 0, -0.08);
+    pleatShapeR.closePath();
+
+    const pleatGeoR = trackGeo(
+      new THREE.ExtrudeGeometry(pleatShapeR, { depth: 0.008, bevelEnabled: false, curveSegments: 14 }),
+    );
+    pleatGeoR.rotateX(Math.PI / 2);
     const pleatGeoL = pleatGeoR.clone();
     pleatGeoL.scale(-1, 1, 1);
     geos.push(pleatGeoL);
 
-    const pleatVeinGeo = trackGeo(new THREE.CylinderGeometry(0.009, 0.004, 1.2, 6));
+    const pleatVeinGeo = trackGeo(new THREE.CylinderGeometry(0.008, 0.004, 1.14, 6));
     pleatVeinGeo.rotateZ(Math.PI / 2);
 
     for (let i = 0; i < numPleats; i++) {
       const pR = new THREE.Group();
       const mR = new THREE.Mesh(pleatGeoR, fanMat);
       const vR = new THREE.Mesh(pleatVeinGeo, veinMat);
-      vR.position.set(0.6, 0.006, 0.01);
+      vR.position.set(0.57, 0.006, 0.01);
       pR.add(mR, vR);
       pR.userData.baseSweep = -i * 0.21;
       rightHindPivot.add(pR);
@@ -1799,7 +1993,7 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
       const pL = new THREE.Group();
       const mL = new THREE.Mesh(pleatGeoL, fanMat);
       const vL = new THREE.Mesh(pleatVeinGeo, veinMat);
-      vL.position.set(-0.6, 0.006, 0.01);
+      vL.position.set(-0.57, 0.006, 0.01);
       pL.add(mL, vL);
       pL.userData.baseSweep = i * 0.21;
       leftHindPivot.add(pL);
@@ -1831,13 +2025,10 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
       leftElytra.add(leftElytraPitch);
       rightElytra.add(rightElytraPitch);
 
-      const elyGeo = trackGeo(new THREE.BoxGeometry(0.18, 0.03, 0.34));
-      const eR = new THREE.Mesh(elyGeo, bodyMat);
-      eR.position.set(0.08, 0, -0.14);
-      const eL = new THREE.Mesh(elyGeo, bodyMat);
-      eL.position.set(-0.08, 0, -0.14);
-      rightElytraPitch.add(eR);
-      leftElytraPitch.add(eL);
+      const elyGeoR = createElytronShell(1, 0.34, 0.16, 0.07, geos);
+      const elyGeoL = createElytronShell(-1, 0.34, 0.16, 0.07, geos);
+      rightElytraPitch.add(new THREE.Mesh(elyGeoR, bodyMat));
+      leftElytraPitch.add(new THREE.Mesh(elyGeoL, bodyMat));
     } else {
       const thripsGeo = createSculptedBody(
         [
@@ -1856,6 +2047,13 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     head.position.set(0, 0.02, isPtiliidae ? 0.32 : 0.45);
     bodyGroup.add(head);
     addEyes(0.06, 0.04, isPtiliidae ? 0.36 : 0.49, 0.03);
+
+    // 6 delicate segmented legs for thrips / featherwing beetles
+    for (const side of [-1, 1] as const) {
+      addSegmentedInsectLeg(side, [0.06, -0.07, 0.2], { femurVec: [0.07, -0.05, 0.06], tibiaVec: [0.01, -0.09, 0.04], tarsusVec: [0.01, -0.02, 0.04], femurR1: 0.01, femurR2: 0.008, tibiaR: 0.005 }, bodyMat);
+      addSegmentedInsectLeg(side, [0.07, -0.07, 0.04], { femurVec: [0.08, -0.06, -0.02], tibiaVec: [0.01, -0.1, -0.05], tarsusVec: [0.01, -0.02, -0.05], femurR1: 0.01, femurR2: 0.008, tibiaR: 0.005 }, bodyMat);
+      addSegmentedInsectLeg(side, [0.06, -0.07, -0.1], { femurVec: [0.08, -0.06, -0.08], tibiaVec: [0.01, -0.1, -0.1], tarsusVec: [0.01, -0.02, -0.06], femurR1: 0.01, femurR2: 0.008, tibiaR: 0.005 }, bodyMat);
+    }
 
     const buildBristleWing = (sideSign: number, targetGroup: THREE.Group, spanLen: number) => {
       const shaftGeo = trackGeo(new THREE.CylinderGeometry(0.015, 0.01, spanLen, 6));
