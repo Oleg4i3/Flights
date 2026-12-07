@@ -1,0 +1,6 @@
+{
+  "name": "Атлас біомеханіки польоту",
+  "description": "Інтерактивний 3D-атлас еволюційних технік активного машучого польоту у хребетних і комах із моделями з примітивів та розрахунком сповільнення часу.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
