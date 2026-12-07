@@ -21,8 +21,8 @@ test('atlas contains all 10 evolutionary techniques with unique IDs and valid sp
       assert.ok(spec.realHz > 0);
       assert.ok(spec.defaultVisualHz > 0);
       assert.ok(computeSlowdownFactor(spec.realHz, spec.defaultVisualHz) >= 1);
-      assert.ok(spec.photoUrl.startsWith('/assets/species/'), `Missing photoUrl on ${spec.id}`);
-      const assetPath = path.join(process.cwd(), 'public', spec.photoUrl.replace(/^\//, ''));
+      assert.ok(spec.photoUrl.startsWith('./assets/species/'), `Missing photoUrl on ${spec.id}`);
+      const assetPath = path.join(process.cwd(), 'public', spec.photoUrl.replace(/^\.\//, ''));
       assert.ok(fs.existsSync(assetPath), `Missing image asset file for ${spec.id}: ${assetPath}`);
 
       for (const phase of [0, 0.25, 0.5, 0.75, 0.99]) {
