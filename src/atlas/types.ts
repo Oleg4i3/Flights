@@ -84,6 +84,8 @@ export interface WingState {
   bend: number;
   /** складання (0 — розправлене) */
   fold: number;
+  /** запізнення кінчика відносно основи (пружне крило): хвиля вздовж розмаху */
+  tipLag?: number;
 }
 
 export interface WingPose {

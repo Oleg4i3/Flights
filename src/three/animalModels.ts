@@ -38,6 +38,8 @@ export interface MorphWingHandle {
   /** крило з віяльним полем, що гофрується (сарана) */
   pleat?: { leadFn: (x: number) => number };
   origami?: { leadFn: (x: number) => number; hinge: number };
+  /** пружна мембрана без жилкування (птерозавр): прогин найбільший у внутрішній частині, кінчик жорсткіший */
+  membrane?: boolean;
   group: WingGroup;
 }
 
@@ -375,11 +377,23 @@ function applyWingMorph(handle: MorphWingHandle, wing: WingState, camber: number
 
     const chordOffset = bz - zMid;
     const twist = wingTwist * handle.twistAmp * u;
-    const camberLift = camber * handle.camberAmp * 4 * v * (1 - v) * Math.sin(Math.min(1, u * 1.15) * Math.PI * 0.85);
-    const bend = spanBend * handle.bendAmp * u * u;
+    let camberLift = camber * handle.camberAmp * 4 * v * (1 - v) * Math.sin(Math.min(1, u * 1.15) * Math.PI * 0.85);
+    let bend = spanBend * handle.bendAmp * u * u;
+    let twistTip = 0;
+    if (handle.membrane) {
+      // мембрана тонка й пружна: найбільше провисає й надувається внутрішня частина (між кісткою
+      // і задньою кромкою), а дистальну частину тримають актинофібрили, тому там прогин малий
+      const chordShape = Math.sin(Math.PI * Math.pow(v, 0.75)); // максимум ближче до передньої кромки
+      const spanShape = Math.pow(1 - u, 0.7) * Math.pow(Math.min(1, u * 3.2), 0.8);
+      camberLift = camber * handle.camberAmp * 1.9 * chordShape * spanShape;
+      // кістка прогинається вгору під навантаженням, кінчик запізнюється хвилею вздовж крила
+      bend = spanBend * handle.bendAmp * u * u + (wing.tipLag ?? 0) * handle.bendAmp * u * u * u;
+      // закрутка «вошаут»: кінчик закручується передньою кромкою вниз
+      twistTip = (wing.tipLag ?? 0) * 0.35 * u * u;
+    }
 
-    const dyTwist = chordOffset * Math.sin(twist);
-    const dzTwist = chordOffset * (Math.cos(twist) - 1);
+    const dyTwist = chordOffset * Math.sin(twist + twistTip);
+    const dzTwist = chordOffset * (Math.cos(twist + twistTip) - 1);
 
     // віяльне поле на зворотному ході гофрується й вужчає від задньої кромки
     let dyPleat = 0;
@@ -1742,6 +1756,28 @@ export function buildAnimalRig(
     bodyGroup.add(crest);
     addEyes(0.06, 0.26, 0.54, 0.024);
 
+    // Задні ноги: до щиколотки кріпиться задня кромка мембрани
+    const legSeg = (from: THREE.Vector3, to: THREE.Vector3, radius: number) => {
+      const dir = new THREE.Vector3().subVectors(to, from);
+      const mesh = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(radius * 0.75, radius, dir.length(), 7)), headMat);
+      mesh.position.copy(from).addScaledVector(dir, 0.5);
+      mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+      return mesh;
+    };
+    const jointGeo = trackGeo(new THREE.SphereGeometry(0.03, 8, 6));
+    for (const side of [-1, 1] as const) {
+      const hip = new THREE.Vector3(side * 0.11, -0.04, -0.12);
+      const knee = new THREE.Vector3(side * 0.15, -0.2, -0.2);
+      const ankle = new THREE.Vector3(side * 0.16, -0.05, -0.34);
+      const toe = new THREE.Vector3(side * 0.16, -0.1, -0.44);
+      bodyGroup.add(legSeg(hip, knee, 0.04), legSeg(knee, ankle, 0.028), legSeg(ankle, toe, 0.02));
+      for (const joint of [knee, ankle]) {
+        const ball = new THREE.Mesh(jointGeo, headMat);
+        ball.position.copy(joint);
+        bodyGroup.add(ball);
+      }
+    }
+
     leftForeShoulder.position.set(-0.14, 0.05, 0.14);
     rightForeShoulder.position.set(0.14, 0.05, 0.14);
 
@@ -1755,8 +1791,9 @@ export function buildAnimalRig(
         undefined,
         geos,
         morphWings,
-        { spanSegs: 12, chordSegs: 5, camberAmp: 0.2, twistAmp: 0.55, bendAmp: 0.16 },
+        { spanSegs: 14, chordSegs: 8, camberAmp: 0.2, twistAmp: 0.55, bendAmp: 0.16 },
       );
+      morphWings[morphWings.length - 1].membrane = true;
       target.add(new THREE.Mesh(wingGeo, membraneMat));
 
       const sparGeo = trackGeo(new THREE.CylinderGeometry(0.024, 0.009, 2.08, 8));

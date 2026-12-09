@@ -411,7 +411,7 @@ function bodyRelativePose(
     }
 
     case 'pterosaur': {
-      pose.fore = flapping(theta, {
+      const base = flapping(theta, {
         flap: 0.48,
         tilt: 0.14,
         pitchDown: -9,
@@ -420,8 +420,16 @@ function bodyRelativePose(
         camberUp: 0.18,
         twist: 0.12,
         bend: 0.1,
-        fold: 0.15,
+        fold: 0.1,
       });
+      // Пружна мембрана змінює форму пасивно, за навантаженням: надувається на ході вниз,
+      // слабшає й трохи провисає назад на ході вгору. Реакція запізнюється за рухом кістки.
+      const load = Math.sin(theta - 0.3);
+      base.camber = 0.12 + 0.5 * Math.max(0, load) - 0.1 * Math.max(0, -load);
+      base.bend = 0.12 * load; // кістка відгинається вгору під навантаженням
+      base.tipLag = 0.2 * Math.sin(theta - 0.9); // кінчик запізнюється ще більше
+      base.twist = -0.1 * load; // закрутка кінчика вниз під навантаженням
+      pose.fore = base;
       pose.bodyHeave = -Math.cos(theta) * 0.035;
       pose.bodyPitch = -0.08;
       return pose;

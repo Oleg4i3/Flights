@@ -210,7 +210,7 @@ test('all specimens move continuously', () => {
           const b = getWingPose(spec.id, (i + 1) / 240, mode);
           for (const wing of ['fore', 'hind'] as const) {
             for (const key of Object.keys(a[wing]) as Array<keyof typeof a.fore>) {
-              const diff = Math.abs(a[wing][key] - b[wing][key]);
+              const diff = Math.abs((a[wing][key] ?? 0) - (b[wing][key] ?? 0));
               assert.ok(diff < 0.25, `${spec.id}/${mode} ${wing}.${key} jumps at ${i / 240}: ${diff}`);
             }
           }
