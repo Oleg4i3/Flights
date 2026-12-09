@@ -1,6 +1,29 @@
 import * as THREE from 'three';
-import { getWingPose } from '../atlas/kinematics';
-import type { FlightModeOption, SpecimenId, StrokePhaseKind, WingPose } from '../atlas/types';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { getWingPose, type PoseOptions } from '../atlas/kinematics';
+import type { FlightModeOption, SpecimenId, StrokePhaseKind, WingPose, WingState } from '../atlas/types';
+import { neutralControl, type Control, type SideControl, type Organ } from '../atlas/stability';
+import { sampleCycle, type Anchor, type CycleSample, type WingStrip } from './aero';
+import { FOREARM, HUMERUS, poseBirdWing, type BirdWingHandle } from './birdWing';
+
+export type WingGroup = 'fore' | 'hind';
+
+export interface WingSurface {
+  mesh: THREE.Mesh;
+  side: 1 | -1;
+  group: WingGroup;
+}
+
+/** Поверхня, що не може пройти крізь крило-партнера (хлопок) */
+export interface ContactSurface {
+  mesh: THREE.Mesh;
+  side: 1 | -1;
+  /** незмінна геометрія; null — геометрія й так перераховується щокадру */
+  base: Float32Array | null;
+}
 
 export interface MorphWingHandle {
   geo: THREE.BufferGeometry;
@@ -12,6 +35,10 @@ export interface MorphWingHandle {
   camberAmp: number;
   twistAmp: number;
   bendAmp: number;
+  /** крило з віяльним полем, що гофрується (сарана) */
+  pleat?: { leadFn: (x: number) => number };
+  origami?: { leadFn: (x: number) => number; hinge: number };
+  group: WingGroup;
 }
 
 export interface BatWingHandle {
@@ -30,8 +57,6 @@ export interface AnimalRig {
   bodyGroup: THREE.Group;
   leftForeShoulder: THREE.Group;
   rightForeShoulder: THREE.Group;
-  leftForeElbow?: THREE.Group;
-  rightForeElbow?: THREE.Group;
   leftHindPivot?: THREE.Group;
   rightHindPivot?: THREE.Group;
   leftElytra?: THREE.Group;
@@ -40,23 +65,50 @@ export interface AnimalRig {
   rightElytraPitch?: THREE.Group;
   leftHaltere?: THREE.Group;
   rightHaltere?: THREE.Group;
-  featherLouvresLeft: THREE.Mesh[];
-  featherLouvresRight: THREE.Mesh[];
-  fanPleatsLeft: THREE.Group[];
-  fanPleatsRight: THREE.Group[];
+  birdWings: BirdWingHandle[];
+  antennae: THREE.Group[];
   morphWings: MorphWingHandle[];
   batWings: BatWingHandle[];
+  tail?: THREE.Group;
+  abdomen?: THREE.Group;
+  abdomenRest: number;
+  legs: Array<{ group: THREE.Group; side: 1 | -1; rank: number }>;
+  halterePlanes: THREE.Mesh[];
+  surfaces: WingSurface[];
+  strips: WingStrip[];
+  contact: ContactSurface[];
+  tipRight: THREE.Object3D;
+  tipLeft: THREE.Object3D;
   wingtipMarkerLeft: THREE.Mesh;
   wingtipMarkerRight: THREE.Mesh;
-  vortexRingLeft: THREE.Mesh;
-  vortexRingRight: THREE.Mesh;
+  vortices: LineSegments2[];
+  clapJet: THREE.ArrowHelper;
+  cycle: CycleSample[];
   trajectoryGroup: THREE.Group;
+  wingPaths: WingPath[];
   disposables: {
     geometries: THREE.BufferGeometry[];
     materials: THREE.Material[];
     textures: THREE.Texture[];
   };
 }
+
+/** Жива траєкторія кінчика крила: останній пройдений цикл у системі координат тіла */
+export interface WingPath {
+  obj: THREE.Object3D;
+  side: 1 | -1;
+  group: WingGroup;
+  bins: Float32Array;
+  segments: Float32Array;
+  geo: LineSegmentsGeometry;
+  line: LineSegments2;
+  material: LineMaterial;
+  baseColor: number;
+  lastBin: number;
+}
+
+export const PATH_BINS = 96;
+export const PATH_COLORS = { single: 0x64748b, fore: 0x7c3aed, hind: 0x15803d, highlight: 0xf0269b };
 
 const PHASE_HEX: Record<StrokePhaseKind, number> = {
   downstroke: 0xdc2626,
@@ -271,6 +323,7 @@ function createMorphableWing(
     camberAmp: options.camberAmp ?? 0.18,
     twistAmp: options.twistAmp ?? 1.0,
     bendAmp: options.bendAmp ?? 0.25,
+    group: 'fore',
   });
 
   return geo;
@@ -307,15 +360,11 @@ function createCurvedLeadingVein(
   return geo;
 }
 
-function applyWingMorph(
-  handle: MorphWingHandle,
-  camber: number,
-  wingTwist: number,
-  spanBend: number,
-): void {
+function applyWingMorph(handle: MorphWingHandle, wing: WingState, camber: number): void {
   const posAttr = handle.geo.attributes.position as THREE.BufferAttribute;
   const arr = posAttr.array as Float32Array;
   const count = handle.uArr.length;
+  const { twist: wingTwist, bend: spanBend } = wing;
 
   for (let i = 0; i < count; i++) {
     const bx = handle.baseXYZ[i * 3];
@@ -329,12 +378,41 @@ function applyWingMorph(
     const camberLift = camber * handle.camberAmp * 4 * v * (1 - v) * Math.sin(Math.min(1, u * 1.15) * Math.PI * 0.85);
     const bend = spanBend * handle.bendAmp * u * u;
 
-    const dyTwist = -chordOffset * Math.sin(twist);
+    const dyTwist = chordOffset * Math.sin(twist);
     const dzTwist = chordOffset * (Math.cos(twist) - 1);
 
-    arr[i * 3] = bx;
-    arr[i * 3 + 1] = camberLift + bend + dyTwist;
-    arr[i * 3 + 2] = bz + dzTwist;
+    // віяльне поле на зворотному ході гофрується й вужчає від задньої кромки
+    let dyPleat = 0;
+    let dzPleat = 0;
+    if (handle.pleat) {
+      const chordFromLead = handle.pleat.leadFn(bx * handle.sideSign) - bz;
+      dzPleat = chordFromLead * wing.fold * v;
+      dyPleat = wing.fold * 0.07 * v * Math.sin(v * Math.PI * 8) * Math.sin(u * Math.PI);
+    }
+
+    let x = bx;
+    let y = camberLift + bend + dyTwist + dyPleat;
+    let z = bz + dzTwist + dzPleat;
+    // вуховертка (демонстрація): віяло гармошкою, потім поперечний згин і вкладання
+    if (handle.origami && wing.fold > 0) {
+      const f = wing.fold;
+      const lead = handle.origami.leadFn(bx * handle.sideSign);
+      z = lead - (lead - z) * (1 - 0.86 * f);
+      y += f * 0.035 * Math.sin(v * Math.PI * 10) * Math.min(1, u * 3);
+      const hinge = handle.origami.hinge;
+      let span = Math.abs(x);
+      if (span > hinge) {
+        const d = span - hinge;
+        const angle = f * Math.PI * 0.97;
+        span = hinge + d * Math.cos(angle);
+        y += d * Math.sin(angle) + 0.02 * f;
+      }
+      x = handle.sideSign * span * (1 - 0.42 * f);
+    }
+
+    arr[i * 3] = x;
+    arr[i * 3 + 1] = y;
+    arr[i * 3 + 2] = z;
   }
 
   posAttr.needsUpdate = true;
@@ -591,6 +669,153 @@ function createLocustTegmenTexture(textures: THREE.Texture[]): THREE.CanvasTextu
   return tex;
 }
 
+/**
+ * Контур розправленого заднього крила сарани (Wootton et al. 2000): вузьке жорстке
+ * переднє поле (ремігіум) і велике віяльне поле (ваннус), задня кромка якого —
+ * плавна дуга, схожа на обрізану логарифмічну спіраль.
+ */
+const LOCUST_HIND_SPAN = 1.16;
+function piecewise(u: number, knots: Array<[number, number]>): number {
+  // монотонна кубічна інтерполяція (без викидів між вузлами)
+  const n = knots.length;
+  let i = 0;
+  while (i < n - 2 && u > knots[i + 1][0]) i++;
+  const slope = (k: number) => (knots[k + 1][1] - knots[k][1]) / (knots[k + 1][0] - knots[k][0]);
+  const tangent = (k: number) => {
+    if (k === 0) return slope(0);
+    if (k === n - 1) return slope(n - 2);
+    const a = slope(k - 1);
+    const b = slope(k);
+    return a * b <= 0 ? 0 : (2 * a * b) / (a + b);
+  };
+  const [x0, y0] = knots[i];
+  const [x1, y1] = knots[i + 1];
+  const h = x1 - x0;
+  const t = Math.max(0, Math.min(1, (u - x0) / h));
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (
+    (2 * t3 - 3 * t2 + 1) * y0 +
+    (t3 - 2 * t2 + t) * h * tangent(i) +
+    (-2 * t3 + 3 * t2) * y1 +
+    (t3 - t2) * h * tangent(i + 1)
+  );
+}
+const locustHindLead = (u: number) =>
+  piecewise(u, [[0, 0.03], [0.3, 0.055], [0.65, 0.06], [0.85, 0.035], [0.95, -0.01], [1, -0.07]]);
+const locustHindTrail = (u: number) =>
+  piecewise(u, [[0, -0.12], [0.15, -0.36], [0.35, -0.48], [0.55, -0.46], [0.75, -0.34], [0.9, -0.2], [1, -0.09]]);
+
+function createLocustHindTexture(textures: THREE.Texture[]): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#c9de93';
+    ctx.fillRect(0, 0, 512, 256);
+    // точка крила (частка розмаху, z) → піксель текстури
+    const px = (u: number, z: number): [number, number] => [
+      u * 512,
+      Math.max(0, Math.min(1, (locustHindLead(u) - z) / (locustHindLead(u) - locustHindTrail(u)))) * 256,
+    ];
+    const vein = (u1: number, z1: number, width: number) => {
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      ctx.moveTo(...px(0, 0));
+      for (let i = 1; i <= 24; i++) {
+        const t = i / 24;
+        ctx.lineTo(...px(u1 * t, z1 * t * (0.75 + 0.25 * t)));
+      }
+      ctx.stroke();
+    };
+    ctx.strokeStyle = 'rgba(54, 74, 16, 0.95)';
+    // жилки ваннуса віялом розходяться від основи до задньої кромки
+    for (const u of [0.09, 0.15, 0.23, 0.31, 0.39, 0.47, 0.55, 0.63, 0.71, 0.79, 0.87]) vein(u, locustHindTrail(u), 3.2);
+    // жилки переднього поля
+    vein(0.99, -0.06, 3.5);
+    vein(0.95, -0.12, 2.5);
+    vein(0.9, 0.0, 3);
+    // поперечні жилки
+    ctx.strokeStyle = 'rgba(77, 99, 30, 0.28)';
+    ctx.lineWidth = 1;
+    for (let x = 14; x < 512; x += 13) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x - 6, 256);
+      ctx.stroke();
+    }
+    // щільний передній край
+    ctx.fillStyle = 'rgba(101, 128, 40, 0.75)';
+    ctx.fillRect(0, 0, 512, 16);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.flipY = false;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  textures.push(tex);
+  return tex;
+}
+
+/**
+ * Заднє крило вуховертки: широке напівовальне віяло. Жилки розходяться не від основи,
+ * а від ущільненої ділянки посередині переднього краю.
+ */
+const EARWIG_SPAN = 1.12;
+const earwigLead = (u: number) =>
+  piecewise(u, [[0, 0.03], [0.3, 0.07], [0.55, 0.085], [0.8, 0.055], [0.93, -0.02], [1, -0.14]]);
+const earwigTrail = (u: number) =>
+  piecewise(u, [[0, -0.14], [0.12, -0.46], [0.3, -0.69], [0.52, -0.76], [0.72, -0.66], [0.88, -0.45], [1, -0.18]]);
+
+function createEarwigWingTexture(textures: THREE.Texture[]): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 384;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#ead9b0';
+    ctx.fillRect(0, 0, 512, 384);
+    const px = (u: number, z: number): [number, number] => [
+      u * 512,
+      Math.max(0, Math.min(1, (earwigLead(u) - z) / (earwigLead(u) - earwigTrail(u)))) * 384,
+    ];
+    const center: [number, number] = [0.46, earwigLead(0.46) - 0.05];
+    const ray = (u: number, width: number) => {
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      for (let i = 0; i <= 24; i++) {
+        const t = i / 24;
+        const x = center[0] + (u - center[0]) * t;
+        const z = center[1] + (earwigTrail(u) - center[1]) * t;
+        if (i === 0) ctx.moveTo(...px(x, z));
+        else ctx.lineTo(...px(x, z));
+      }
+      ctx.stroke();
+    };
+    ctx.strokeStyle = 'rgba(110, 62, 18, 0.9)';
+    for (const u of [0.06, 0.14, 0.23, 0.33, 0.43, 0.53, 0.63, 0.73, 0.83, 0.92, 0.99]) ray(u, 3);
+    // кільцевий ряд поперечних жилок
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = 'rgba(110, 62, 18, 0.55)';
+    ctx.beginPath();
+    for (let i = 0; i <= 60; i++) {
+      const u = 0.06 + (i / 60) * 0.93;
+      const t = 0.68;
+      const point = px(center[0] + (u - center[0]) * t, center[1] + (earwigTrail(u) - center[1]) * t);
+      if (i === 0) ctx.moveTo(...point);
+      else ctx.lineTo(...point);
+    }
+    ctx.stroke();
+    // жорстка основна частина переднього краю
+    ctx.fillStyle = 'rgba(120, 72, 24, 0.85)';
+    ctx.fillRect(0, 0, 240, 34);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.flipY = false;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  textures.push(tex);
+  return tex;
+}
+
 const _batUp = new THREE.Vector3(0, 1, 0);
 const _batDir = new THREE.Vector3();
 
@@ -605,21 +830,16 @@ function alignBoneSegment(mesh: THREE.Mesh, p0: THREE.Vector3, p1: THREE.Vector3
 
 function updateBatWingGeometry(handle: BatWingHandle, pose: WingPose): void {
   const s = handle.sideSign;
-  const fold = pose.foreFold;
-  const camber = pose.camber;
+  const fold = pose.fore.fold;
+  const camber = pose.fore.camber;
+  const handCamber = pose.handCamber;
 
-  // 1. Real 2-joint skeletal kinematics in Shoulder local coordinates:
-  // Shoulder (0,0,0) -> Elbow -> Wrist -> 4 fanned digits (II, III, IV, V)
-  const humAngle = 0.44 + fold * 0.54; // pulls elbow backward as wing folds
+  // Плече → лікоть → зап'ясток → пальці II–V (кожен із двох ланок, що гнуться)
+  const humAngle = 0.44 + fold * 0.72; // лікоть іде назад
   const humLen = 0.35;
   const pSh = new THREE.Vector3(0, 0, 0);
-  const pEl = new THREE.Vector3(
-    s * humLen * Math.cos(humAngle),
-    -0.02 - fold * 0.06,
-    -humLen * Math.sin(humAngle),
-  );
-
-  const radAngle = -0.34 + fold * 0.62; // forearm swings forward on downstroke, tucks back on upstroke
+  const pEl = new THREE.Vector3(s * humLen * Math.cos(humAngle), -0.02 - fold * 0.05, -humLen * Math.sin(humAngle));
+  const radAngle = -0.34 - fold * 0.68; // зап'ясток лишається попереду: Z-подібне складання
   const radLen = 0.48;
   const pWr = new THREE.Vector3(
     pEl.x + s * radLen * Math.cos(radAngle),
@@ -627,34 +847,49 @@ function updateBatWingGeometry(handle: BatWingHandle, pose: WingPose): void {
     pEl.z - radLen * Math.sin(radAngle),
   );
 
-  // Handwing digits pivot cleanly at Wrist!
-  const handYaw = fold * 0.85;
-  const handPitch = -0.06 + camber * 0.24 - fold * 0.28;
-  const makeTip = (len: number, baseAngle: number, yDrop = 0) => {
-    const a = baseAngle + handYaw;
-    return new THREE.Vector3(
-      pWr.x + s * len * Math.cos(a),
-      pWr.y + len * Math.sin(handPitch) * 0.6 + yDrop,
-      pWr.z - len * Math.sin(a),
-    );
+  // тангаж кисті: обертання навколо поперечної осі через зап'ясток (+ передня кромка вгору)
+  const pitchHand = (v: THREE.Vector3) => {
+    const dy = v.y - pWr.y;
+    const dz = v.z - pWr.z;
+    const c = Math.cos(pose.handPitch);
+    const sn = Math.sin(pose.handPitch);
+    v.y = pWr.y + dy * c + dz * sn;
+    v.z = pWr.z + dz * c - dy * sn;
+    return v;
   };
 
-  const pD2 = makeTip(0.76, 0.02, 0.01);
-  const pD3 = makeTip(1.12, 0.18, 0.0);
-  const pD4 = makeTip(0.84, 0.54, -0.03);
-  const pD5 = makeTip(0.66, 1.04, -0.05);
-  const pAnkle = new THREE.Vector3(s * -0.04, -0.04, -0.58);
+  const handYaw = fold * 1.15;
+  const makeDigit = (len: number, baseAngle: number, yTip: number) => {
+    // пальці зводяться віялом при складанні
+    const a = 0.18 + (baseAngle - 0.18) * (1 - 0.62 * fold) + handYaw;
+    const tip = new THREE.Vector3(pWr.x + s * len * Math.cos(a), pWr.y + yTip, pWr.z - len * Math.sin(a));
+    pitchHand(tip);
+    const mid = new THREE.Vector3().lerpVectors(pWr, tip, 0.55);
+    mid.y -= yTip * 0.2 - camber * 0.025;
+    return { mid, tip };
+  };
 
-  // Update skeleton bone transforms so joints never detach!
+  // під навантаженням кінчики пальців відстають (bend), а V палець опускається й тягне купол
+  const load = pose.fore.bend * 0.55;
+  const digits = [
+    makeDigit(0.76, 0.02, load * 0.5),
+    makeDigit(1.12, 0.18, load),
+    makeDigit(0.86, 0.58, load * 0.6 - handCamber * 0.08),
+    makeDigit(0.68, 1.12, -camber * 0.17),
+  ];
+  const [pD2, pD3, pD4, pD5] = digits.map((d) => d.tip);
+  // ноги рухаються разом із крилом: на махові вниз опускаються
+  const legSwing = -0.04 - Math.cos(pose.phase * Math.PI * 2) * 0.09;
+  const pAnkle = new THREE.Vector3(s * -0.02, -0.04 + legSwing, -0.56);
+
   alignBoneSegment(handle.humerusMesh, pSh, pEl);
   alignBoneSegment(handle.radiusMesh, pEl, pWr);
   handle.elbowJoint.position.copy(pEl);
   handle.wristJoint.position.copy(pWr);
-
-  const tips = [pD2, pD3, pD4, pD5];
-  for (let i = 0; i < 4; i++) {
-    alignBoneSegment(handle.fingerMeshes[i], pWr, tips[i]);
-  }
+  digits.forEach((d, i) => {
+    alignBoneSegment(handle.fingerMeshes[i * 2], pWr, d.mid);
+    alignBoneSegment(handle.fingerMeshes[i * 2 + 1], d.mid, d.tip);
+  });
   handle.thumbMesh.position.set(pWr.x + s * 0.02, pWr.y + 0.04, pWr.z + 0.1);
 
   // 2. Continuous 1-piece patagium membrane (20 spanwise x 6 chordwise) pinned to the skeleton
@@ -707,8 +942,9 @@ function updateBatWingGeometry(handle: BatWingHandle, pose: WingPose): void {
       const pyBase = THREE.MathUtils.lerp(leadPt.y, trailPt.y, v);
       const pz = THREE.MathUtils.lerp(leadPt.z, trailPt.z, v);
 
-      const arch = camber * 0.22 * 4 * v * (1 - v) * Math.sin(Math.min(1, u * 1.1) * Math.PI * 0.9);
-      const twistY = -pose.wingTwist * 0.18 * u * (v - 0.3);
+      const local = THREE.MathUtils.lerp(camber, handCamber, THREE.MathUtils.smoothstep(u, 0.36, 0.56));
+      const arch = local * 0.22 * 4 * v * (1 - v) * Math.sin(Math.min(1, u * 1.1) * Math.PI * 0.9);
+      const twistY = -pose.fore.twist * 0.5 * u * (v - 0.3);
 
       arr[idx] = px;
       arr[idx + 1] = pyBase + arch + twistY;
@@ -782,66 +1018,13 @@ function createElytronShell(
   return geo;
 }
 
-function createTrajectoryLoop(
+export const HALTERE_SWEEPBACK = 0.55;
+
+export function buildAnimalRig(
   specimenId: SpecimenId,
   mode: FlightModeOption,
-  geos: THREE.BufferGeometry[],
-  mats: THREE.Material[],
-): THREE.Group {
-  const group = new THREE.Group();
-  const samples = 64;
-  const ptsRight: THREE.Vector3[] = [];
-  const ptsLeft: THREE.Vector3[] = [];
-
-  const span =
-    specimenId === 'pterosaur'
-      ? 2.15
-      : specimenId === 'bat' || specimenId === 'columba'
-        ? 1.75
-        : specimenId === 'dragonfly' || specimenId === 'butterfly'
-          ? 1.55
-          : 1.35;
-
-  const useHindTip =
-    specimenId === 'strepsiptera' ||
-    specimenId === 'beetle' ||
-    specimenId === 'cetonia' ||
-    specimenId === 'ptiliidae' ||
-    specimenId === 'earwig';
-
-  for (let i = 0; i < samples; i++) {
-    const p = i / samples;
-    const pose = getWingPose(specimenId, p, mode);
-    const flap = useHindTip ? pose.hindFlap : pose.foreFlap;
-    const sweep = useHindTip ? pose.hindSweep : pose.foreSweep;
-    const fold = useHindTip ? pose.hindFold : pose.foreFold;
-    const effSpan = span * (1 - fold * 0.36);
-
-    const x = Math.cos(flap) * Math.cos(sweep) * effSpan;
-    const y = Math.sin(flap) * effSpan + pose.bodyHeave;
-    const z = -Math.sin(sweep) * effSpan * 0.72 + (useHindTip ? -0.18 : 0.08);
-    ptsRight.push(new THREE.Vector3(x, y, z));
-    ptsLeft.push(new THREE.Vector3(-x, y, z));
-  }
-
-  const curveR = new THREE.CatmullRomCurve3(ptsRight, true);
-  const curveL = new THREE.CatmullRomCurve3(ptsLeft, true);
-  const tubeR = new THREE.TubeGeometry(curveR, 64, 0.012, 6, true);
-  const tubeL = new THREE.TubeGeometry(curveL, 64, 0.012, 6, true);
-  geos.push(tubeR, tubeL);
-
-  const mat = new THREE.MeshBasicMaterial({
-    color: 0x64748b,
-    transparent: true,
-    opacity: 0.45,
-  });
-  mats.push(mat);
-
-  group.add(new THREE.Mesh(tubeR, mat), new THREE.Mesh(tubeL, mat));
-  return group;
-}
-
-export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): AnimalRig {
+  options: PoseOptions = {},
+): AnimalRig {
   const geos: THREE.BufferGeometry[] = [];
   const mats: THREE.Material[] = [];
   const textures: THREE.Texture[] = [];
@@ -863,11 +1046,9 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
   const rightForeShoulder = new THREE.Group();
   bodyGroup.add(leftForeShoulder, rightForeShoulder);
 
-  const featherLouvresLeft: THREE.Mesh[] = [];
-  const featherLouvresRight: THREE.Mesh[] = [];
-  const fanPleatsLeft: THREE.Group[] = [];
-  const fanPleatsRight: THREE.Group[] = [];
+  const birdWings: BirdWingHandle[] = [];
   const morphWings: MorphWingHandle[] = [];
+  const antennae: THREE.Group[] = [];
   const batWings: BatWingHandle[] = [];
 
   const eyeMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.15, metalness: 0.15 }));
@@ -885,21 +1066,8 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
   const wingtipMarkerLeft = new THREE.Mesh(markerGeo, markerMat);
   const wingtipMarkerRight = new THREE.Mesh(markerGeo, markerMat);
 
-  const vortexMat = trackMat(
-    new THREE.MeshBasicMaterial({
-      color: 0xd97706,
-      transparent: true,
-      opacity: 0.0,
-      side: THREE.DoubleSide,
-    }),
-  );
-  const vortexGeo = trackGeo(new THREE.TorusGeometry(0.22, 0.018, 10, 28));
-  const vortexRingLeft = new THREE.Mesh(vortexGeo, vortexMat);
-  const vortexRingRight = new THREE.Mesh(vortexGeo, vortexMat);
-  root.add(wingtipMarkerLeft, wingtipMarkerRight, vortexRingLeft, vortexRingRight);
+  root.add(wingtipMarkerLeft, wingtipMarkerRight);
 
-  let leftForeElbow: THREE.Group | undefined;
-  let rightForeElbow: THREE.Group | undefined;
   let leftHindPivot: THREE.Group | undefined;
   let rightHindPivot: THREE.Group | undefined;
   let leftElytra: THREE.Group | undefined;
@@ -908,6 +1076,27 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
   let rightElytraPitch: THREE.Group | undefined;
   let leftHaltere: THREE.Group | undefined;
   let rightHaltere: THREE.Group | undefined;
+
+  let tail: THREE.Group | undefined;
+  let abdomen: THREE.Group | undefined;
+  let abdomenRest = 0;
+  const legs: AnimalRig['legs'] = [];
+  const halterePlanes: THREE.Mesh[] = [];
+  /** брюшко, що згинається в місці з'єднання з грудьми */
+  const addAbdomen = (mesh: THREE.Mesh, hingeZ: number, rest = 0) => {
+    abdomen = new THREE.Group();
+    abdomen.position.z = hingeZ;
+    mesh.position.z -= hingeZ;
+    abdomen.add(mesh);
+    abdomenRest = rest;
+    bodyGroup.add(abdomen);
+  };
+  /** одне тіло з перерізів розрізається на груди та брюшко */
+  const addSplitBody = (stations: BodyStation[], split: number, segs: number, mat: THREE.Material, rest = 0) => {
+    const at = stations.findIndex((st) => st.z >= split);
+    bodyGroup.add(new THREE.Mesh(createSculptedBody(stations.slice(at), segs, geos), mat));
+    addAbdomen(new THREE.Mesh(createSculptedBody(stations.slice(0, at + 1), segs, geos), mat), stations[at].z, rest);
+  };
 
   const addEyes = (xOff: number, y: number, z: number, radius = 0.045, customMat?: THREE.Material, parent: THREE.Group = bodyGroup) => {
     const g = trackGeo(new THREE.SphereGeometry(radius, 14, 10));
@@ -943,8 +1132,9 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
       const mesh = new THREE.Mesh(geo, legMat);
       mesh.position.copy(p0).addScaledVector(dir, 0.5);
       mesh.quaternion.setFromUnitVectors(up, dir.normalize());
-      bodyGroup.add(mesh);
+      legGroup.add(mesh);
     };
+    const legGroup = new THREE.Group();
 
     const pCoxa = new THREE.Vector3(sideSign * anchor[0], anchor[1], anchor[2]);
     const pFemurEnd = new THREE.Vector3(
@@ -966,7 +1156,7 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     coxa.position.copy(pCoxa);
     const knee = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(fR2 * 1.12, 7, 6)), jMat);
     knee.position.copy(pFemurEnd);
-    bodyGroup.add(coxa, knee);
+    legGroup.add(coxa, knee);
 
     addSegment(pCoxa, pFemurEnd, fR1, fR2);
     addSegment(pFemurEnd, pTibiaEnd, fR2 * 0.85, tR);
@@ -979,9 +1169,14 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
       );
       const ankle = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(tR * 1.15, 6, 5)), jMat);
       ankle.position.copy(pTibiaEnd);
-      bodyGroup.add(ankle);
+      legGroup.add(ankle);
       addSegment(pTibiaEnd, pTarsusEnd, tR, tR * 0.55);
     }
+    // обертання ноги навколо тазика
+    for (const child of legGroup.children) child.position.sub(pCoxa);
+    legGroup.position.copy(pCoxa);
+    bodyGroup.add(legGroup);
+    legs.push({ group: legGroup, side: sideSign, rank: legs.filter((l) => l.side === sideSign).length });
   };
 
   if (specimenId === 'passer' || specimenId === 'columba') {
@@ -1047,20 +1242,15 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
       0.004,
       geos,
     );
-    const tail = new THREE.Mesh(tailGeo, featherMat);
+    const tailMesh = new THREE.Mesh(tailGeo, featherMat);
+    tailMesh.rotation.x = 0.1;
+    tail = new THREE.Group();
     tail.position.set(0, 0.03, -0.4);
-    tail.rotation.x = 0.1;
+    tail.add(tailMesh);
     bodyGroup.add(tail);
 
     leftForeShoulder.position.set(-0.16, 0.08, 0.14);
     rightForeShoulder.position.set(0.16, 0.08, 0.14);
-
-    leftForeElbow = new THREE.Group();
-    rightForeElbow = new THREE.Group();
-    leftForeElbow.position.set(-0.54, 0, 0.08);
-    rightForeElbow.position.set(0.54, 0, 0.08);
-    leftForeShoulder.add(leftForeElbow);
-    rightForeShoulder.add(rightForeElbow);
 
     const wingCovertTex = createBirdWingTexture(isPigeon, textures);
     const featherBladeTex = createFeatherBladeTexture(isPigeon, textures);
@@ -1094,114 +1284,77 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     }
     fUv.needsUpdate = true;
 
-    // Inner armwing: anterior covert cuff + 8 tightly shingled secondary feathers
-    const armLead = (u: number) => 0.04 + 0.055 * Math.sin(u * Math.PI * 0.78);
-    const armTrail = (u: number) => -0.15 - 0.04 * Math.sin(u * Math.PI * 0.8);
+    // Три сегменти зі справжніми суглобами: плече → передпліччя → кисть
+    const handSpan = isPigeon ? 0.34 : 0.26;
+    const boneSeg = (side: 1 | -1, len: number, r: number, parent: THREE.Group) => {
+      const g = trackGeo(new THREE.CylinderGeometry(r * 0.75, r, len, 8));
+      g.rotateZ(Math.PI / 2);
+      const m = new THREE.Mesh(g, headMat);
+      m.position.set(side * len * 0.5, -0.004, 0);
+      parent.add(m);
+      const joint = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(r * 1.15, 8, 6)), headMat);
+      joint.position.set(side * len, -0.004, 0);
+      parent.add(joint);
+    };
+    const feather = (parent: THREE.Group, x: number, y: number, width: number, len: number) => {
+      const m = new THREE.Mesh(sculptedFeatherGeo, remigeMat);
+      m.rotation.order = 'YXZ';
+      m.scale.set(width, 1, len);
+      m.position.set(x, y, 0);
+      m.castShadow = true;
+      parent.add(m);
+      return m;
+    };
+
     for (const side of [-1, 1] as const) {
       const target = side === 1 ? rightForeShoulder : leftForeShoulder;
-      const innerCovertGeo = createMorphableWing(
-        side,
-        0.55,
-        armLead,
-        armTrail,
-        undefined,
-        geos,
-        morphWings,
-        { spanSegs: 8, chordSegs: 4, camberAmp: 0.14, twistAmp: 0.25, bendAmp: 0.04 },
+      const humerus = new THREE.Group();
+      const elbow = new THREE.Group();
+      const wrist = new THREE.Group();
+      elbow.position.x = side * HUMERUS;
+      wrist.position.x = side * FOREARM;
+      target.add(humerus);
+      humerus.add(elbow);
+      elbow.add(wrist);
+
+      boneSeg(side, HUMERUS, 0.024, humerus);
+      boneSeg(side, FOREARM, 0.019, elbow);
+      boneSeg(side, handSpan, 0.013, wrist);
+      const secondaries = Array.from({ length: 8 }, (_, i) =>
+        feather(elbow, side * (0.01 + (i / 7) * FOREARM * 0.94), -0.002 - i * 0.0008, 1.06, isPigeon ? 0.98 : 0.9),
       );
-      const innerMesh = new THREE.Mesh(innerCovertGeo, texturedWingMat);
-      innerMesh.position.y = 0.009;
-      innerMesh.castShadow = true;
-      target.add(innerMesh);
+      const primaries = Array.from({ length: 9 }, (_, i) => {
+        const t = i / 8;
+        const lenScale = isPigeon ? 0.96 + 0.34 * Math.sin(t * Math.PI * 0.82) : 0.94 - 0.24 * Math.pow(t - 0.32, 2);
+        return feather(wrist, side * (0.01 + t * handSpan), -0.009 - i * 0.0008, 1.0 - t * 0.24, lenScale);
+      });
 
-      const armBoneGeo = trackGeo(new THREE.CylinderGeometry(0.02, 0.015, 0.55, 8));
-      armBoneGeo.rotateZ(Math.PI / 2);
-      const armBone = new THREE.Mesh(armBoneGeo, headMat);
-      armBone.position.set(side * 0.27, 0.012, 0.06);
-      armBone.rotation.y = -side * 0.14;
-      target.add(armBone);
+      const alula = feather(wrist, side * 0.04, 0.014, 0.4, 0.3);
+      alula.rotation.y = -side * 1.1;
 
-      // Wrist joint sphere
-      const wristSphere = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.025, 8, 6)), headMat);
-      wristSphere.position.set(side * 0.54, 0.008, 0.08);
-      target.add(wristSphere);
+      const covert = trackGeo(new THREE.BufferGeometry());
+      covert.setAttribute('position', new THREE.BufferAttribute(new Float32Array(4 * 3 * 3), 3));
+      const uv = new Float32Array(4 * 3 * 2);
+      const index: number[] = [];
+      for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) uv.set([i / 3, j * 0.45], (i * 3 + j) * 2);
+      for (let i = 0; i < 3; i++)
+        for (let j = 0; j < 2; j++) {
+          const k = i * 3 + j;
+          index.push(k, k + 3, k + 1, k + 3, k + 4, k + 1);
+        }
+      covert.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      covert.setIndex(index);
+      const covertMesh = new THREE.Mesh(covert, texturedWingMat);
+      covertMesh.castShadow = true;
+      covertMesh.frustumCulled = false;
+      target.add(covertMesh);
 
-      // 8 tightly overlapping secondary remiges rooted beneath the covert cushion
-      for (let i = 0; i < 8; i++) {
-        const sFrac = i / 7;
-        const sec = new THREE.Mesh(sculptedFeatherGeo, remigeMat);
-        const chordScale = isPigeon ? 0.94 + sFrac * 0.14 : 0.88 + sFrac * 0.12;
-        sec.scale.set(1.06, 1, chordScale);
-        sec.position.set(side * (0.04 + sFrac * 0.48), -0.002 - i * 0.0008, 0.02 + sFrac * 0.045);
-        sec.rotation.y = -side * (0.04 + sFrac * 0.16);
-        sec.castShadow = true;
-        target.add(sec);
-      }
-    }
+      const tip = new THREE.Object3D();
+      const last = primaries[primaries.length - 1];
+      tip.position.set(0, 0, -0.55);
+      last.add(tip);
 
-    // Outer handwing: tapered covert fairing + alula + 9 shingled primary remiges
-    const handSpan = isPigeon ? 0.82 : 0.64;
-    for (const side of [-1, 1] as const) {
-      const target = side === 1 ? rightForeElbow : leftForeElbow;
-      const handCovertGeo = createMorphableWing(
-        side,
-        handSpan * 0.72,
-        (u) => 0.02 - 0.18 * Math.pow(u, 1.3),
-        (u) => -0.15 - 0.04 * (1 - u) - 0.12 * Math.pow(u, 1.3),
-        undefined,
-        geos,
-        morphWings,
-        { spanSegs: 8, chordSegs: 4, camberAmp: 0.1, twistAmp: 0.35, bendAmp: 0.1, roundedTip: true },
-      );
-      const handCovert = new THREE.Mesh(handCovertGeo, texturedWingMat);
-      handCovert.position.set(-side * 0.015, 0.009, 0);
-      handCovert.castShadow = true;
-      target.add(handCovert);
-
-      // Alula tuft at wrist leading edge
-      const alula = new THREE.Mesh(sculptedFeatherGeo, remigeMat);
-      alula.scale.set(0.45, 1, 0.32);
-      alula.position.set(side * 0.05, 0.014, 0.03);
-      alula.rotation.y = -side * 0.55;
-      target.add(alula);
-
-      const handSparGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.008, handSpan * 0.86, 8));
-      handSparGeo.rotateZ(Math.PI / 2);
-      const handSpar = new THREE.Mesh(handSparGeo, headMat);
-      handSpar.position.set(side * (handSpan * 0.4), 0.011, -0.07);
-      handSpar.rotation.y = side * 0.28;
-      target.add(handSpar);
-    }
-
-    const numPrimaries = 9;
-    for (let i = 0; i < numPrimaries; i++) {
-      const spanFrac = i / (numPrimaries - 1);
-      // Sparrow: rounded elliptical outer primaries; Pigeon: longer swept pointed wingtip
-      const lenScale = isPigeon
-        ? 0.96 + 0.3 * Math.sin(spanFrac * Math.PI * 0.82)
-        : 0.92 - 0.24 * Math.pow(spanFrac - 0.32, 2);
-      const widthScale = 1.04 - spanFrac * 0.24;
-      const px = 0.03 + spanFrac * (isPigeon ? 0.66 : 0.52);
-      const pz = 0.02 - spanFrac * (isPigeon ? 0.18 : 0.12);
-      const fanYaw = 0.22 + spanFrac * (isPigeon ? 0.68 : 0.56);
-
-      const mR = new THREE.Mesh(sculptedFeatherGeo, remigeMat);
-      mR.rotation.order = 'YXZ';
-      mR.scale.set(widthScale, 1, lenScale);
-      mR.position.set(px, -0.002 - i * 0.0008, pz);
-      mR.rotation.y = -fanYaw;
-      mR.castShadow = true;
-      rightForeElbow.add(mR);
-      featherLouvresRight.push(mR);
-
-      const mL = new THREE.Mesh(sculptedFeatherGeo, remigeMat);
-      mL.rotation.order = 'YXZ';
-      mL.scale.set(widthScale, 1, lenScale);
-      mL.position.set(-px, -0.002 - i * 0.0008, pz);
-      mL.rotation.y = fanYaw;
-      mL.castShadow = true;
-      leftForeElbow.add(mL);
-      featherLouvresLeft.push(mL);
+      birdWings.push({ side, humerus, elbow, wrist, secondaries, primaries, covert, tip });
     }
   } else if (specimenId === 'hummingbird') {
     const emeraldMat = trackMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.28, metalness: 0.42 }));
@@ -1261,9 +1414,11 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
 
     // Forked hummingbird tail fan (rounded tips)
     const tailGeo = createExtrudedWing([[0, 0], [0.19, -0.42], [0.04, -0.33], [-0.04, -0.33], [-0.19, -0.42]], 0.014, 0.003, geos);
-    const tail = new THREE.Mesh(tailGeo, wingMat);
+    const tailMesh = new THREE.Mesh(tailGeo, wingMat);
+    tailMesh.rotation.x = -0.18;
+    tail = new THREE.Group();
     tail.position.set(0, 0.01, -0.31);
-    tail.rotation.x = -0.18;
+    tail.add(tailMesh);
     bodyGroup.add(tail);
 
     // Counter-tilted horizontal stroke plane pivot inside upright torso
@@ -1306,8 +1461,7 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     const hindWingMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.52, side: THREE.DoubleSide }));
 
     // Sculpted fusiform Sphingidae body with tapered abdomen + flush golden side bands
-    const hawkGeo = createSculptedBody(
-      [
+    const hawkStations: BodyStation[] = [
         { z: -0.52, rx: 0.015, ry: 0.015, yOff: -0.02, color: 0x57534e },
         { z: -0.36, rx: 0.08, ry: 0.075, yOff: -0.01, color: 0xfbbf24 },
         { z: -0.22, rx: 0.125, ry: 0.115, yOff: 0, color: 0x57534e },
@@ -1315,11 +1469,8 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
         { z: 0.1, rx: 0.175, ry: 0.165, yOff: 0.01, color: 0x78716c },
         { z: 0.28, rx: 0.145, ry: 0.14, yOff: 0.02, color: 0x57534e },
         { z: 0.39, rx: 0.03, ry: 0.03, yOff: 0.02, color: 0x57534e },
-      ],
-      16,
-      geos,
-    );
-    bodyGroup.add(new THREE.Mesh(hawkGeo, bodyMat));
+    ];
+    addSplitBody(hawkStations, 0.1, 16, bodyMat, -0.05);
 
     const head = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.105, 12, 10)), headMat);
     head.position.set(0, 0.025, 0.42);
@@ -1332,14 +1483,41 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     prob.position.set(0, -0.01, 0.68);
     bodyGroup.add(prob);
 
-    // Feathered antennae
-    const antGeo = trackGeo(new THREE.CylinderGeometry(0.009, 0.005, 0.26, 6));
-    antGeo.rotateX(Math.PI / 3);
+    // Довгі, потовщені до кінця вусики з гачком (характерні для бражників)
+    const antMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.6 }));
     for (const side of [-1, 1]) {
-      const ant = new THREE.Mesh(antGeo, headMat);
-      ant.position.set(side * 0.065, 0.11, 0.53);
-      ant.rotation.z = -side * 0.32;
-      bodyGroup.add(ant);
+      const antenna = new THREE.Group();
+      antenna.position.set(side * 0.05, 0.1, 0.46);
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(side * 0.07, 0.07, 0.12),
+        new THREE.Vector3(side * 0.16, 0.12, 0.25),
+        new THREE.Vector3(side * 0.23, 0.13, 0.34),
+        new THREE.Vector3(side * 0.27, 0.11, 0.34),
+      ]);
+      antenna.add(new THREE.Mesh(trackGeo(new THREE.TubeGeometry(curve, 20, 0.011, 6)), antMat));
+      const club = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.022, 8, 6)), antMat);
+      club.position.copy(curve.getPoint(0.86));
+      club.scale.set(1, 1, 2);
+      antenna.add(club);
+      bodyGroup.add(antenna);
+      antennae.push(antenna);
+    }
+
+    // Віяло довгих лусок на кінці черевця (язикани Macroglossum)
+    tail = new THREE.Group();
+    tail.position.set(0, -0.02, -0.46 - abdomen!.position.z);
+    abdomen!.add(tail);
+    const tuftDark = trackMat(new THREE.MeshStandardMaterial({ color: 0x292524, roughness: 0.9 }));
+    const tuftPale = trackMat(new THREE.MeshStandardMaterial({ color: 0xa8a29e, roughness: 0.9 }));
+    const tuftGeo = trackGeo(new THREE.ConeGeometry(0.028, 0.24, 6));
+    tuftGeo.rotateX(-Math.PI / 2);
+    tuftGeo.translate(0, 0, -0.1);
+    for (let i = -6; i <= 6; i++) {
+      const tuft = new THREE.Mesh(tuftGeo, Math.abs(i) % 3 === 2 ? tuftPale : tuftDark);
+      tuft.rotation.y = i * 0.12;
+      tuft.scale.set(1, 0.45, 1 - Math.abs(i) * 0.035);
+      tail.add(tuft);
     }
 
     // Tucked segmented hawkmoth flight legs
@@ -1440,19 +1618,20 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
       bodyGroup.add(ear);
     }
 
-    // Hind legs + ankles + uropatagium tail membrane between legs!
+    // Задні ноги + хвостова перетинка (уропатагій) — рухоме кермо
+    tail = new THREE.Group();
+    tail.position.set(0, -0.01, -0.28);
+    bodyGroup.add(tail);
     const legGeo = trackGeo(new THREE.CylinderGeometry(0.022, 0.014, 0.38, 6));
     legGeo.rotateX(Math.PI / 2);
     for (const side of [-1, 1]) {
       const leg = new THREE.Mesh(legGeo, headMat);
-      leg.position.set(side * 0.1, -0.02, -0.45);
+      leg.position.set(side * 0.1, 0, -0.17);
       leg.rotation.y = side * 0.22;
-      bodyGroup.add(leg);
+      tail.add(leg);
     }
-    const tailMemGeo = createExtrudedWing([[0, -0.3], [0.16, -0.58], [0, -0.66], [-0.16, -0.58]], 0.008, 0, geos);
-    const tailMem = new THREE.Mesh(tailMemGeo, membraneMat);
-    tailMem.position.set(0, -0.01, 0);
-    bodyGroup.add(tailMem);
+    const tailMemGeo = createExtrudedWing([[0, -0.02], [0.17, -0.33], [0, -0.42], [-0.17, -0.33]], 0.008, 0, geos);
+    tail.add(new THREE.Mesh(tailMemGeo, membraneMat));
 
     // Continuous 2-joint articulated bat wing (Shoulder -> Elbow -> Wrist -> 4 Digits + 1-piece morphing patagium!)
     leftForeShoulder.position.set(-0.14, 0.04, 0.14);
@@ -1496,7 +1675,7 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
       const elbowJoint = new THREE.Mesh(jointSphereGeo, boneMat);
       const wristJoint = new THREE.Mesh(jointSphereGeo, boneMat);
       const thumbMesh = new THREE.Mesh(thumbGeo, thumbMat);
-      const fingerMeshes = [0, 1, 2, 3].map(() => new THREE.Mesh(unitFingerGeo, boneMat));
+      const fingerMeshes = Array.from({ length: 8 }, () => new THREE.Mesh(unitFingerGeo, boneMat));
 
       target.add(
         memMesh,
@@ -1626,7 +1805,7 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
         color: i % 2 === 0 ? 0x0ea5e9 : 0x0369a1,
       });
     }
-    bodyGroup.add(new THREE.Mesh(createSculptedBody(abdStations, 12, geos), abdMat));
+    addAbdomen(new THREE.Mesh(createSculptedBody(abdStations, 12, geos), abdMat), -0.14);
 
     // Segmented dragonfly legs forming forward predatory basket
     for (const side of [-1, 1] as const) {
@@ -1726,13 +1905,13 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
       { z: -0.09, rx: 0.11, ry: 0.1, yOff: -0.008, color: 0xf59e0b },
       { z: -0.03, rx: 0.04, ry: 0.04, yOff: -0.004, color: 0x1c1917 },
     ];
-    bodyGroup.add(new THREE.Mesh(createSculptedBody(beeAbdStations, 20, geos), abdMat));
+    addAbdomen(new THREE.Mesh(createSculptedBody(beeAbdStations, 20, geos), abdMat), -0.04, -0.42);
 
     // Segmented bee legs (fore, mid, and broader hind legs)
     for (const side of [-1, 1] as const) {
       addSegmentedInsectLeg(side, [0.11, -0.12, 0.22], { femurVec: [0.09, -0.1, 0.05], tibiaVec: [-0.02, -0.11, -0.05], tarsusVec: [-0.01, -0.04, -0.07], femurR1: 0.015, femurR2: 0.012, tibiaR: 0.008 }, thoraxMat, goldMat);
       addSegmentedInsectLeg(side, [0.13, -0.13, 0.11], { femurVec: [0.12, -0.11, -0.05], tibiaVec: [-0.02, -0.12, -0.08], tarsusVec: [0.01, -0.04, -0.08], femurR1: 0.016, femurR2: 0.013, tibiaR: 0.0085 }, thoraxMat, goldMat);
-      addSegmentedInsectLeg(side, [0.12, -0.13, -0.01], { femurVec: [0.13, -0.12, -0.14], tibiaVec: [-0.02, -0.14, -0.15], tarsusVec: [0.02, -0.05, -0.09], femurR1: 0.02, femurR2: 0.017, tibiaR: 0.011 }, thoraxMat, goldMat);
+      addSegmentedInsectLeg(side, [0.12, -0.13, -0.01], { femurVec: [0.11, -0.19, -0.1], tibiaVec: [-0.01, -0.24, -0.1], tarsusVec: [0.01, -0.1, -0.05], femurR1: 0.02, femurR2: 0.017, tibiaR: 0.011 }, thoraxMat, goldMat);
     }
 
     leftForeShoulder.position.set(-0.18, 0.1, 0.12);
@@ -1837,7 +2016,7 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
           color: i % 2 === 0 ? 0x57534e : 0xa8a29e,
         });
       }
-      bodyGroup.add(new THREE.Mesh(createSculptedBody(mosqAbd, 12, geos), bodyMat));
+      addAbdomen(new THREE.Mesh(createSculptedBody(mosqAbd, 12, geos), bodyMat), -0.06, -0.12);
 
       // 6 long delicate segmented mosquito legs trailing in flight
       for (const side of [-1, 1] as const) {
@@ -1853,7 +2032,7 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
         { z: -0.14, rx: 0.16, ry: 0.14, yOff: -0.015, color: isStrep ? 0x1e293b : 0x475569 },
         { z: -0.04, rx: 0.07, ry: 0.06, yOff: -0.01, color: 0x334155 },
       ];
-      bodyGroup.add(new THREE.Mesh(createSculptedBody(flyAbd, 16, geos), bodyMat));
+      addAbdomen(new THREE.Mesh(createSculptedBody(flyAbd, 16, geos), bodyMat), -0.05, -0.1);
 
       // 6 segmented fly / strepsipteran legs
       for (const side of [-1, 1] as const) {
@@ -1875,12 +2054,25 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
       return hGroup;
     };
 
+    // Кожне дзижчальце б'ється у власній вертикальній площині, відхиленій назад від поперечної
+    const mountHaltere = (sideSign: 1 | -1, y: number, z: number) => {
+      const plane = new THREE.Group();
+      plane.position.set(sideSign * (isStrep ? 0.16 : 0.14), y, z);
+      plane.rotation.y = sideSign * HALTERE_SWEEPBACK;
+      const beat = buildHaltere(sideSign);
+      const arc = new THREE.Mesh(
+        trackGeo(new THREE.RingGeometry(0.05, 0.31, 32, 1, sideSign === 1 ? -1.2 : Math.PI - 1.2, 2.4)),
+        trackMat(new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false })),
+      );
+      halterePlanes.push(arc);
+      plane.add(arc, beat);
+      bodyGroup.add(plane);
+      return beat;
+    };
+
     if (isStrep) {
-      leftHaltere = buildHaltere(-1);
-      rightHaltere = buildHaltere(1);
-      leftHaltere.position.set(-0.16, 0.08, 0.16);
-      rightHaltere.position.set(0.16, 0.08, 0.16);
-      bodyGroup.add(leftHaltere, rightHaltere);
+      leftHaltere = mountHaltere(-1, 0.08, 0.16);
+      rightHaltere = mountHaltere(1, 0.08, 0.16);
 
       leftHindPivot = new THREE.Group();
       rightHindPivot = new THREE.Group();
@@ -1932,11 +2124,8 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
         target.add(new THREE.Mesh(createCurvedLeadingVein(side, spanLen, dipLead, dipTrail, 0.008, geos), boneMat));
       }
 
-      leftHaltere = buildHaltere(-1);
-      rightHaltere = buildHaltere(1);
-      leftHaltere.position.set(-0.14, 0.05, -0.08);
-      rightHaltere.position.set(0.14, 0.05, -0.08);
-      bodyGroup.add(leftHaltere, rightHaltere);
+      leftHaltere = mountHaltere(-1, 0.05, -0.08);
+      rightHaltere = mountHaltere(1, 0.05, -0.08);
     }
   } else if (specimenId === 'butterfly') {
     const bodyMat = trackMat(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72 }));
@@ -1956,7 +2145,7 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
       { z: 0.29, rx: 0.08, ry: 0.08, yOff: 0.015, color: 0x1e293b },
       { z: 0.38, rx: 0.02, ry: 0.02, yOff: 0.02, color: 0x1e293b },
     ];
-    bodyGroup.add(new THREE.Mesh(createSculptedBody(bflyBody, 14, geos), bodyMat));
+    addSplitBody(bflyBody, -0.04, 14, bodyMat, -0.08);
 
     const head = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.085, 12, 10)), headMat);
     head.position.set(0, 0.03, 0.42);
@@ -2181,15 +2370,6 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
         roughness: 0.55,
       }),
     );
-    const fanMat = trackMat(
-      new THREE.MeshPhysicalMaterial({
-        color: isEarwig ? 0xf59e0b : 0x65a30d,
-        roughness: 0.28,
-        transparent: true,
-        opacity: 0.84,
-        side: THREE.DoubleSide,
-      }),
-    );
     const veinMat = trackMat(
       new THREE.MeshStandardMaterial({
         color: isEarwig ? 0x451a03 : 0x365314,
@@ -2221,12 +2401,11 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
           color: i % 2 === 0 ? 0x4d7c0f : 0x65a30d,
         });
       }
-      bodyGroup.add(new THREE.Mesh(createSculptedBody(locBody, 14, geos), bodyMat));
+      addSplitBody(locBody, -0.05, 14, bodyMat);
 
       // Arched shield-like pronotum saddle over thorax
-      const saddleGeo = trackGeo(new THREE.CylinderGeometry(0.155, 0.165, 0.34, 12, 1, false, -Math.PI * 0.55, Math.PI * 1.1));
+      const saddleGeo = trackGeo(new THREE.CylinderGeometry(0.155, 0.165, 0.34, 16, 1, false, Math.PI * 0.45, Math.PI * 1.1));
       saddleGeo.rotateX(Math.PI / 2);
-      saddleGeo.rotateZ(Math.PI / 2);
       const saddle = new THREE.Mesh(saddleGeo, tegMat);
       saddle.position.set(0, 0.035, 0.32);
       bodyGroup.add(saddle);
@@ -2305,8 +2484,8 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
         }),
       );
 
-      const tegLead = (u: number) => 0.03 + 0.015 * Math.sin(u * Math.PI * 0.7);
-      const tegTrail = (u: number) => -0.095 - 0.025 * Math.sin(u * Math.PI * 0.7);
+      const tegLead = (u: number) => 0.045 + 0.02 * Math.sin(u * Math.PI * 0.7);
+      const tegTrail = (u: number) => -0.13 - 0.045 * Math.sin(u * Math.PI * 0.75);
       for (const side of [-1, 1] as const) {
         const target = side === 1 ? rightForeShoulder : leftForeShoulder;
         const tegGeo = createMorphableWing(
@@ -2317,7 +2496,7 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
           undefined,
           geos,
           morphWings,
-          { spanSegs: 14, chordSegs: 4, camberAmp: 0.1, twistAmp: 0.5, bendAmp: 0.12, roundedTip: true },
+          { spanSegs: 14, chordSegs: 4, camberAmp: 0.14, twistAmp: 0.6, bendAmp: 0.12, roundedTip: true },
         );
         target.add(new THREE.Mesh(tegGeo, locTegMat));
         target.add(new THREE.Mesh(createCurvedLeadingVein(side, 1.3, tegLead, tegTrail, 0.008, geos), veinMat));
@@ -2330,57 +2509,48 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     rightHindPivot.position.set(0.1, 0.065, 0.05);
     bodyGroup.add(leftHindPivot, rightHindPivot);
 
-    const numPleats = 6;
-    const pleatShapeR = new THREE.Shape();
-    pleatShapeR.moveTo(0, 0.012);
-    pleatShapeR.quadraticCurveTo(0.64, 0.038, 1.16, 0.006);
-    pleatShapeR.quadraticCurveTo(1.26, -0.12, 1.07, -0.27);
-    pleatShapeR.quadraticCurveTo(0.54, -0.16, 0, -0.036);
-    pleatShapeR.closePath();
-
-    const pleatGeoR = trackGeo(
-      new THREE.ExtrudeGeometry(pleatShapeR, { depth: 0.006, bevelEnabled: false, curveSegments: 14 }),
-    );
-    pleatGeoR.rotateX(Math.PI / 2);
-    const pleatGeoL = pleatGeoR.clone();
-    pleatGeoL.scale(-1, 1, 1);
-    geos.push(pleatGeoL);
-
-    const pleatVeinGeo = trackGeo(new THREE.CylinderGeometry(0.007, 0.0035, 1.13, 6));
-    pleatVeinGeo.rotateZ(Math.PI / 2);
-
-    const locustFanMat = isEarwig
-      ? fanMat
-      : trackMat(
-          new THREE.MeshPhysicalMaterial({
-            color: 0xbef264,
-            roughness: 0.28,
-            transparent: true,
-            opacity: 0.78,
-            side: THREE.DoubleSide,
-          }),
-        );
-
-    for (let i = 0; i < numPleats; i++) {
-      const pR = new THREE.Group();
-      const mR = new THREE.Mesh(pleatGeoR, locustFanMat);
-      const vR = new THREE.Mesh(pleatVeinGeo, veinMat);
-      vR.position.set(0.56, 0.004, 0.008);
-      pR.add(mR, vR);
-      // Positive rotation.y sweeps right (+X) hindwing pleats BACKWARD (-Z) toward tail!
-      pR.userData.baseSweep = i * 0.19;
-      rightHindPivot.add(pR);
-      fanPleatsRight.push(pR);
-
-      const pL = new THREE.Group();
-      const mL = new THREE.Mesh(pleatGeoL, locustFanMat);
-      const vL = new THREE.Mesh(pleatVeinGeo, veinMat);
-      vL.position.set(-0.56, 0.004, 0.008);
-      pL.add(mL, vL);
-      // Negative rotation.y sweeps left (-X) hindwing pleats BACKWARD (-Z) toward tail!
-      pL.userData.baseSweep = -i * 0.19;
-      leftHindPivot.add(pL);
-      fanPleatsLeft.push(pL);
+    if (isEarwig) {
+      const earMat = trackMat(
+        new THREE.MeshPhysicalMaterial({
+          map: createEarwigWingTexture(textures),
+          roughness: 0.4,
+          transparent: true,
+          opacity: 0.82,
+          side: THREE.DoubleSide,
+        }),
+      );
+      for (const side of [-1, 1] as const) {
+        const geo = createMorphableWing(side, EARWIG_SPAN, earwigLead, earwigTrail, undefined, geos, morphWings, {
+          spanSegs: 30,
+          chordSegs: 20,
+          camberAmp: 0.12,
+          twistAmp: 0.5,
+          bendAmp: 0.1,
+        });
+        morphWings[morphWings.length - 1].origami = { leadFn: (x) => earwigLead(x / EARWIG_SPAN), hinge: EARWIG_SPAN * 0.5 };
+        (side === 1 ? rightHindPivot : leftHindPivot).add(new THREE.Mesh(geo, earMat));
+      }
+    } else {
+      const hindMat = trackMat(
+        new THREE.MeshPhysicalMaterial({
+          map: createLocustHindTexture(textures),
+          roughness: 0.45,
+          transparent: true,
+          opacity: 0.86,
+          side: THREE.DoubleSide,
+        }),
+      );
+      for (const side of [-1, 1] as const) {
+        const geo = createMorphableWing(side, LOCUST_HIND_SPAN, locustHindLead, locustHindTrail, undefined, geos, morphWings, {
+          spanSegs: 22,
+          chordSegs: 16,
+          camberAmp: 0.12,
+          twistAmp: 0.6,
+          bendAmp: 0.12,
+        });
+        morphWings[morphWings.length - 1].pleat = { leadFn: (x) => locustHindLead(x / LOCUST_HIND_SPAN) };
+        (side === 1 ? rightHindPivot : leftHindPivot).add(new THREE.Mesh(geo, hindMat));
+      }
     }
   } else {
     // thrips or ptiliidae (ptilopterygy: narrow shaft + bristled comb)
@@ -2439,24 +2609,26 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     }
 
     const buildBristleWing = (sideSign: number, targetGroup: THREE.Group, spanLen: number) => {
-      const shaftGeo = trackGeo(new THREE.CylinderGeometry(0.015, 0.01, spanLen, 6));
+      const shaftGeo = new THREE.CylinderGeometry(0.015, 0.01, spanLen, 6, 14);
       shaftGeo.rotateZ(Math.PI / 2);
-      const shaft = new THREE.Mesh(shaftGeo, bodyMat);
-      shaft.position.set(sideSign * (spanLen / 2), 0, 0);
-      targetGroup.add(shaft);
-
-      const bristleGeo = trackGeo(new THREE.CylinderGeometry(0.005, 0.003, 0.36, 4));
-      bristleGeo.rotateX(Math.PI / 2);
+      shaftGeo.translate(sideSign * (spanLen / 2), 0, 0);
+      const parts: THREE.BufferGeometry[] = [shaftGeo];
       for (let i = 0; i < 12; i++) {
         const x = sideSign * (0.2 + (i / 11) * (spanLen - 0.22));
-        const bFront = new THREE.Mesh(bristleGeo, bristleMat);
-        bFront.position.set(x, 0, 0.14);
-        bFront.rotation.y = sideSign * 0.18;
-        const bBack = new THREE.Mesh(bristleGeo, bristleMat);
-        bBack.position.set(x, 0, -0.18);
-        bBack.rotation.y = -sideSign * 0.24;
-        targetGroup.add(bFront, bBack);
+        for (const [z, yaw] of [
+          [0.14, sideSign * 0.18],
+          [-0.18, -sideSign * 0.24],
+        ]) {
+          const g = new THREE.CylinderGeometry(0.005, 0.003, 0.36, 4, 4);
+          g.rotateX(Math.PI / 2);
+          g.rotateY(yaw);
+          g.translate(x, 0, z);
+          parts.push(g);
+        }
       }
+      const merged = trackGeo(mergeGeometries(parts));
+      for (const g of parts) g.dispose();
+      targetGroup.add(new THREE.Mesh(merged, bristleMat));
     };
 
     if (isPtiliidae) {
@@ -2464,7 +2636,14 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
       rightHindPivot = new THREE.Group();
       leftHindPivot.position.set(-0.14, 0.06, 0.02);
       rightHindPivot.position.set(0.14, 0.06, 0.02);
-      bodyGroup.add(leftHindPivot, rightHindPivot);
+      // корпус стоїть майже вертикально, а площина взмаху — горизонтальна
+      const strokePlane = new THREE.Group();
+      strokePlane.position.set(0, 0.06, 0.02);
+      strokePlane.rotation.x = 1.0;
+      leftHindPivot.position.set(-0.14, 0, 0);
+      rightHindPivot.position.set(0.14, 0, 0);
+      strokePlane.add(leftHindPivot, rightHindPivot);
+      bodyGroup.add(strokePlane);
       buildBristleWing(-1, leftHindPivot, 1.32);
       buildBristleWing(1, rightHindPivot, 1.32);
     } else {
@@ -2483,16 +2662,150 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     }
   }
 
-  const trajectoryGroup = createTrajectoryLoop(specimenId, mode, geos, mats);
-  root.add(trajectoryGroup);
+  // перелік поверхонь крил
+  const surfaces: WingSurface[] = [];
+  const pivots: Array<[THREE.Group | undefined, 1 | -1, WingGroup]> = [
+    [rightForeShoulder, 1, 'fore'],
+    [leftForeShoulder, -1, 'fore'],
+    [rightHindPivot, 1, 'hind'],
+    [leftHindPivot, -1, 'hind'],
+  ];
+  for (const [pivot, side, group] of pivots) {
+    pivot?.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const type = obj.geometry.type;
+      // кістки, жилки та суглоби не є несучими поверхнями
+      if (type === 'CylinderGeometry' || type === 'TubeGeometry' || type === 'SphereGeometry' || type === 'ConeGeometry') return;
+      surfaces.push({ mesh: obj, side, group });
+      const morph = morphWings.find((m) => m.geo === obj.geometry);
+      if (morph) morph.group = group;
+    });
+  }
 
-  return {
+  // смуги крила для оцінки сил: [передня A, задня A, передня B, задня B]
+  const strips: WingStrip[] = [];
+  const at = (obj: THREE.Object3D, x: number, y: number, z: number): Anchor => ({ obj, local: new THREE.Vector3(x, y, z) });
+  for (const { mesh, side, group } of surfaces) {
+    const geo = mesh.geometry;
+    const morph = morphWings.find((m) => m.geo === geo);
+    const bat = batWings.find((w) => w.memGeo === geo);
+    if (morph || bat) {
+      const cols = bat ? 7 : morph!.vArr.indexOf(1) + 1;
+      const rows = geo.attributes.position.count / cols;
+      for (let i = 0; i < rows - 1; i++) {
+        const v = (index: number): Anchor => ({ obj: mesh, geo, index });
+        strips.push({ side, group, weight: 1, points: [v(i * cols), v(i * cols + cols - 1), v((i + 1) * cols), v((i + 1) * cols + cols - 1)] });
+      }
+    }
+  }
+  // пташине крило: смуги від кістки (основа пера) до кінчиків сусідніх пер
+  for (const w of birdWings) {
+    const feathers = [...w.secondaries, ...w.primaries];
+    for (let i = 0; i < feathers.length - 1; i++) {
+      const [a, b] = [feathers[i], feathers[i + 1]];
+      strips.push({ side: w.side, group: 'fore', weight: 1, points: [at(a, 0, 0, 0.03), at(a, 0, 0, -0.55), at(b, 0, 0, 0.03), at(b, 0, 0, -0.55)] });
+    }
+  }
+  if (specimenId === 'thrips' || specimenId === 'ptiliidae') {
+    for (const { mesh, side, group } of surfaces) {
+      const box = new THREE.Box3().setFromBufferAttribute(mesh.geometry.attributes.position as THREE.BufferAttribute);
+      const span = side === 1 ? box.max.x : -box.min.x;
+      const step = (span - 0.2) / 6;
+      for (let i = 0; i < 6; i++) {
+        const x0 = side * (0.2 + i * step);
+        const x1 = side * (0.2 + (i + 1) * step);
+        // щетинки пропускають частину повітря
+        strips.push({ side, group, weight: 0.6, points: [at(mesh, x0, 0, 0.3), at(mesh, x0, 0, -0.34), at(mesh, x1, 0, 0.3), at(mesh, x1, 0, -0.34)] });
+      }
+    }
+  }
+
+  const contact: ContactSurface[] = [];
+  if (specimenId === 'butterfly' || specimenId === 'thrips' || specimenId === 'ptiliidae') {
+    for (const { mesh, side } of surfaces) {
+      const recomputed = morphWings.some((m) => m.geo === mesh.geometry);
+      const base = recomputed
+        ? null
+        : new Float32Array((mesh.geometry.attributes.position as THREE.BufferAttribute).array);
+      mesh.frustumCulled = false;
+      contact.push({ mesh, side, base });
+    }
+  }
+
+  // точка кінчика крила на справжній геометрії
+  const useHind = ['strepsiptera', 'beetle', 'cetonia', 'ptiliidae', 'earwig'].includes(specimenId);
+  const tipFor = (side: 1 | -1, only?: WingGroup): THREE.Object3D => {
+    const bird = birdWings.find((w) => w.side === side);
+    if (bird) return bird.tip;
+    const group: WingGroup = only ?? (useHind ? 'hind' : 'fore');
+    const hindPair = group === 'hind';
+    const pivot = side === 1 ? (hindPair ? rightHindPivot : rightForeShoulder) : hindPair ? leftHindPivot : leftForeShoulder;
+    const anchor = new THREE.Object3D();
+    const bat = batWings.find((w) => w.sideSign === side);
+    if (bat) {
+      anchor.userData.vertex = { geo: bat.memGeo, index: 20 * 7 };
+      pivot!.add(anchor);
+      return anchor;
+    }
+    const morph = morphWings
+      .filter((m) => m.group === group && m.sideSign === side)
+      .sort((x, y) => Math.abs(y.baseXYZ[y.baseXYZ.length - 3]) - Math.abs(x.baseXYZ[x.baseXYZ.length - 3]))[0];
+    if (morph) {
+      const rows = morph.uArr.length;
+      const cols = morph.vArr.lastIndexOf(0) > 0 ? rows - morph.vArr.lastIndexOf(0) : 1;
+      anchor.userData.vertex = { geo: morph.geo, index: rows - 1 - Math.floor(cols / 2) };
+    } else {
+      anchor.position.set(side * (specimenId === 'ptiliidae' ? 1.32 : specimenId === 'thrips' ? 1.24 : 1.16), 0, 0);
+    }
+    pivot!.add(anchor);
+    return anchor;
+  };
+  const tipRight = tipFor(1);
+  const tipLeft = tipFor(-1);
+  // у бабки та сарани передні й задні крила мають власні траєкторії
+  const twoPairs = specimenId === 'dragonfly' || specimenId === 'locust';
+  const pathTips: Array<{ obj: THREE.Object3D; side: 1 | -1; group: WingGroup }> = twoPairs
+    ? (['fore', 'hind'] as const).flatMap((g) => ([1, -1] as const).map((s) => ({ obj: tipFor(s, g), side: s, group: g })))
+    : [
+        { obj: tipRight, side: 1, group: useHind ? 'hind' : 'fore' },
+        { obj: tipLeft, side: -1, group: useHind ? 'hind' : 'fore' },
+      ];
+
+  // вихор передньої кромки (схематична спіраль)
+  const vortices: LineSegments2[] = [];
+  const withLev = ['hummingbird', 'hawkmoth', 'bee', 'fly', 'mosquito', 'strepsiptera', 'bat', 'butterfly', 'dragonfly', 'beetle', 'cetonia', 'locust'];
+  if (withLev.includes(specimenId)) {
+    const leading: Array<{ geo: THREE.BufferGeometry; side: 1 | -1; group: WingGroup; cols: number; rows: number; mesh: THREE.Mesh }> = [];
+    for (const surf of surfaces) {
+      const bat = batWings.find((w) => w.memGeo === surf.mesh.geometry);
+      const morph = morphWings.find((m) => m.geo === surf.mesh.geometry);
+      if (!bat && !morph) continue;
+      // головне крило пари (у зчеплених — переднє)
+      if (leading.some((l) => l.side === surf.side && l.group === surf.group)) continue;
+      const total = surf.mesh.geometry.attributes.uv ? morph!.vArr.length : 21 * 7;
+      const cols = bat ? 7 : morph!.vArr.indexOf(1) + 1;
+      leading.push({ geo: surf.mesh.geometry, side: surf.side, group: surf.group, cols, rows: total / cols, mesh: surf.mesh });
+    }
+    for (const info of leading) {
+      const geo = trackGeo(new LineSegmentsGeometry());
+      geo.setPositions(new Float32Array(3 * 60 * 6));
+      const line = new LineSegments2(geo, trackMat(new LineMaterial({ color: 0x00b2ff, linewidth: 2.6, transparent: true, depthWrite: false })));
+      line.frustumCulled = false;
+      line.userData.leading = info;
+      root.add(line);
+      vortices.push(line);
+    }
+  }
+
+  const clapJet = new THREE.ArrowHelper(new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, 0.8, -0.35), 0.7, 0x0891b2, 0.18, 0.12);
+  clapJet.visible = false;
+  root.add(clapJet);
+
+  const rig: AnimalRig = {
     root,
     bodyGroup,
     leftForeShoulder,
     rightForeShoulder,
-    leftForeElbow,
-    rightForeElbow,
     leftHindPivot,
     rightHindPivot,
     leftElytra,
@@ -2501,89 +2814,125 @@ export function buildAnimalRig(specimenId: SpecimenId, mode: FlightModeOption): 
     rightElytraPitch,
     leftHaltere,
     rightHaltere,
-    featherLouvresLeft,
-    featherLouvresRight,
-    fanPleatsLeft,
-    fanPleatsRight,
+    birdWings,
+    antennae,
     morphWings,
     batWings,
+    tail,
+    abdomen,
+    abdomenRest,
+    legs,
+    halterePlanes,
+    surfaces,
+    strips,
+    contact,
+    tipRight,
+    tipLeft,
     wingtipMarkerLeft,
     wingtipMarkerRight,
-    vortexRingLeft,
-    vortexRingRight,
-    trajectoryGroup,
+    vortices,
+    clapJet,
+    cycle: [],
+    trajectoryGroup: new THREE.Group(),
+    wingPaths: [],
     disposables: { geometries: geos, materials: mats, textures },
   };
+  rig.cycle = sampleCycle(rig, specimenId, mode, options);
+  root.add(rig.trajectoryGroup);
+  for (const tip of pathTips) {
+    const baseColor = twoPairs ? PATH_COLORS[tip.group] : PATH_COLORS.single;
+    const segments = new Float32Array(PATH_BINS * 6);
+    const geo = trackGeo(new LineSegmentsGeometry());
+    geo.setPositions(segments);
+    const material = trackMat(new LineMaterial({ color: baseColor, linewidth: 2.4, transparent: true, opacity: 0.8, depthWrite: false }));
+    const line = new LineSegments2(geo, material);
+    line.frustumCulled = false;
+    rig.trajectoryGroup.add(line);
+    rig.wingPaths.push({ obj: tip.obj, side: tip.side, group: tip.group, bins: new Float32Array(PATH_BINS * 3), segments, geo, line, material, baseColor, lastBin: -1 });
+  }
+  // попередньо заповнюємо траєкторії по одному циклу, далі вони оновлюються наживо
+  for (let k = 0; k < PATH_BINS; k++) {
+    poseAnimalRig(rig, getWingPose(specimenId, k / PATH_BINS, mode, options));
+    rig.root.updateMatrixWorld(true);
+    recordWingPaths(rig, k);
+  }
+  poseAnimalRig(rig, getWingPose(specimenId, 0, mode, options));
+  return rig;
 }
 
-export function updateAnimalRig(
-  rig: AnimalRig,
-  specimenId: SpecimenId,
-  pose: WingPose,
-  showTrajectory: boolean,
-): void {
+/** Не дає крилу пройти крізь середню площину тіла: гнучке крило притискається до партнера */
+function applyContact(rig: AnimalRig): void {
+  if (!rig.contact.length) return;
+  rig.root.updateMatrixWorld(true);
+  const toBody = new THREE.Matrix4();
+  const fromBody = new THREE.Matrix4();
+  const v = new THREE.Vector3();
+  const inverseBody = new THREE.Matrix4().copy(rig.bodyGroup.matrixWorld).invert();
+  for (const { mesh, side, base } of rig.contact) {
+    const pos = mesh.geometry.attributes.position as THREE.BufferAttribute;
+    toBody.multiplyMatrices(inverseBody, mesh.matrixWorld);
+    fromBody.copy(toBody).invert();
+    for (let i = 0; i < pos.count; i++) {
+      if (base) v.fromArray(base, i * 3);
+      else v.fromBufferAttribute(pos, i);
+      v.applyMatrix4(toBody);
+      if (side * v.x < 0.004) v.x = side * 0.004;
+      v.applyMatrix4(fromBody);
+      pos.setXYZ(i, v.x, v.y, v.z);
+    }
+    pos.needsUpdate = true;
+    mesh.geometry.computeVertexNormals();
+  }
+}
+
+/** Поза крила однієї сторони з урахуванням керувальних відхилень */
+function sidePose(pose: WingPose, c: SideControl): WingPose {
+  const up = Math.max(0, -Math.sin(pose.phase * Math.PI * 2));
+  const down = Math.max(0, Math.sin(pose.phase * Math.PI * 2));
+  const fold = c.foldUp * up + c.foldDown * Math.max(down, 0.3);
+  const adjust = (w: WingState): WingState => ({
+    ...w,
+    flap: w.flap * c.amp,
+    sweep: w.sweep * c.amp,
+    pitch: w.pitch + c.pitch,
+    camber: w.camber + c.camber,
+    fold: Math.min(1, w.fold + fold),
+  });
+  return { ...pose, fore: adjust(pose.fore), hind: adjust(pose.hind), handCamber: pose.handCamber + c.camber };
+}
+
+/** Виставляє геометрію тварини в задану позу (без індикаторів) */
+export function poseAnimalRig(rig: AnimalRig, pose: WingPose, control: Control = neutralControl()): void {
+  rig.root.rotation.set(control.pitch, control.yaw, control.roll, 'YXZ');
   rig.bodyGroup.position.y = pose.bodyHeave;
   rig.bodyGroup.rotation.x = pose.bodyPitch;
 
-  // Forewings
-  rig.rightForeShoulder.rotation.set(pose.forePitch, pose.foreSweep, pose.foreFlap, 'YXZ');
-  rig.leftForeShoulder.rotation.set(pose.forePitch, -pose.foreSweep, -pose.foreFlap, 'YXZ');
+  const right = sidePose(pose, control.right);
+  const left = sidePose(pose, control.left);
+  const own = (side: 1 | -1) => (side === 1 ? right : left);
 
-  // Elbow / wrist articulation: positive Y on +X right bends handwing BACKWARD (-Z) toward tail!
-  if (rig.rightForeElbow && rig.leftForeElbow) {
-    rig.rightForeElbow.rotation.set(-pose.foreFold * 0.14, pose.foreFold * 0.85, -pose.foreFold * 0.24, 'YXZ');
-    rig.leftForeElbow.rotation.set(-pose.foreFold * 0.14, -pose.foreFold * 0.85, pose.foreFold * 0.24, 'YXZ');
+  // порядок YZX: спершу тангаж навколо власної осі крила, потім взмах, потім винос
+  const setWing = (group: THREE.Group | undefined, side: 1 | -1, w: WingState) => {
+    group?.rotation.set(-w.pitch, -side * w.sweep, side * w.flap, 'YZX');
+  };
+  setWing(rig.rightForeShoulder, 1, right.fore);
+  setWing(rig.leftForeShoulder, -1, left.fore);
+  setWing(rig.rightHindPivot, 1, right.hind);
+  setWing(rig.leftHindPivot, -1, left.hind);
+
+  for (const w of rig.birdWings) poseBirdWing(w, own(w.side));
+  for (const w of rig.batWings) updateBatWingGeometry(w, own(w.sideSign));
+
+  for (const m of rig.morphWings) {
+    const p = own(m.sideSign);
+    const wing = m.group === 'hind' ? p.hind : p.fore;
+    applyWingMorph(m, wing, wing.camber);
   }
 
-  // Real-time articulated 2-joint bat skeleton + continuous non-tearing patagium
-  for (let i = 0; i < rig.batWings.length; i++) {
-    updateBatWingGeometry(rig.batWings[i], pose);
-  }
-
-  // Real-time wing camber, washout twist, and spanwise bending
-  for (let i = 0; i < rig.morphWings.length; i++) {
-    applyWingMorph(rig.morphWings[i], pose.camber, pose.wingTwist, pose.spanBend);
-  }
-
-  // Feather louvres (Passer / Columba) — outer primaries gently vent on upstroke while inner primaries stay cohesive
-  const nLouvres = rig.featherLouvresRight.length;
-  for (let i = 0; i < nLouvres; i++) {
-    const outerWeight = nLouvres > 1 ? Math.max(0, (i - 2) / (nLouvres - 3)) : 1;
-    const twist = pose.featherGap * 0.38 * outerWeight;
-    rig.featherLouvresRight[i].rotation.z = twist;
-    rig.featherLouvresLeft[i].rotation.z = -twist;
-  }
-
-  // Hindwings
-  if (rig.rightHindPivot && rig.leftHindPivot) {
-    rig.rightHindPivot.rotation.set(pose.hindPitch, pose.hindSweep, pose.hindFlap, 'YXZ');
-    rig.leftHindPivot.rotation.set(pose.hindPitch, -pose.hindSweep, -pose.hindFlap, 'YXZ');
-  }
-
-  // Locust umbrella camber & Earwig origami folding pleats
-  if (rig.fanPleatsRight.length > 0) {
-    for (let i = 0; i < rig.fanPleatsRight.length; i++) {
-      const pR = rig.fanPleatsRight[i];
-      const pL = rig.fanPleatsLeft[i];
-      const baseSweepR = pR.userData.baseSweep as number;
-      const baseSweepL = pL.userData.baseSweep as number;
-      const collapse = 1 - pose.hindFold * 0.92;
-      const umbrellaDrop = (i / rig.fanPleatsRight.length) * pose.camber * 0.28;
-      pR.rotation.y = baseSweepR * collapse;
-      pL.rotation.y = baseSweepL * collapse;
-      pR.rotation.x = -umbrellaDrop;
-      pL.rotation.x = -umbrellaDrop;
-      pR.rotation.z = -umbrellaDrop * 0.55;
-      pL.rotation.z = umbrellaDrop * 0.55;
-    }
-  }
-
-  // Two-stage Glider Elytra / Tegmina (spread outward yaw -> dihedral lift + nose-up glider attack!)
   if (rig.rightElytra && rig.leftElytra) {
     const yawOut = pose.elytraSpread * 1.24;
     rig.rightElytra.rotation.set(0, -yawOut, 0);
     rig.leftElytra.rotation.set(0, yawOut, 0);
-
     if (rig.rightElytraPitch && rig.leftElytraPitch) {
       const dihedral = pose.elytraLift + pose.elytraOsc;
       rig.rightElytraPitch.rotation.set(dihedral, 0, pose.elytraAttack, 'YXZ');
@@ -2591,59 +2940,226 @@ export function updateAnimalRig(
     }
   }
 
-  // 3D Elliptical / Curved Gyroscopic Halteres & Pseudohalteres
   if (rig.rightHaltere && rig.leftHaltere) {
-    rig.rightHaltere.rotation.set(pose.haltereTwist, pose.haltereSweep, pose.haltereAngle, 'YXZ');
-    rig.leftHaltere.rotation.set(pose.haltereTwist, -pose.haltereSweep, -pose.haltereAngle, 'YXZ');
+    rig.rightHaltere.rotation.set(0, 0, pose.haltereAngle);
+    rig.leftHaltere.rotation.set(0, 0, -pose.haltereAngle);
   }
 
-  // Trajectory visibility & phase-colored wingtip markers + vortex rings
-  rig.trajectoryGroup.visible = showTrajectory;
+  if (rig.tail) {
+    rig.tail.rotation.set(control.tailPitch, 0, control.tailRoll, 'YXZ');
+    rig.tail.scale.x = 1 + control.tailSpread;
+  }
+  rig.abdomen?.rotation.set(rig.abdomenRest + control.abdomenPitch, -control.abdomenYaw, 0);
+  for (const leg of rig.legs) {
+    // найбільше працюють задні ніжки
+    const weight = leg.rank >= 2 ? 1 : leg.rank === 1 ? 0.5 : 0.25;
+    leg.group.rotation.set(0, 0, -leg.side * weight * (control.legDrop + leg.side * control.legSkew));
+  }
 
-  const phaseColor = PHASE_HEX[pose.phaseKind];
+  applyContact(rig);
+
+  for (const tip of [rig.tipRight, rig.tipLeft, ...rig.wingPaths.map((w) => w.obj)]) {
+    const ref = tip.userData.vertex as { geo: THREE.BufferGeometry; index: number } | undefined;
+    if (ref) tip.position.fromBufferAttribute(ref.geo.attributes.position as THREE.BufferAttribute, ref.index);
+  }
+}
+
+const _tip = new THREE.Vector3();
+
+/** Записує положення кінчиків у комірку фази та перебудовує замкнений контур */
+function recordWingPaths(rig: AnimalRig, bin: number): void {
+  const point = new THREE.Vector3();
+  for (const path of rig.wingPaths) {
+    path.obj.getWorldPosition(_tip);
+    rig.root.worldToLocal(_tip);
+    if (rig.contact.length) _tip.x = path.side === 1 ? Math.max(_tip.x, 0.004) : Math.min(_tip.x, -0.004);
+    // якщо кадри пропустили кілька комірок фази, заповнюємо пропуск лінійно — без зубців
+    const gap = path.lastBin < 0 ? 0 : (bin - path.lastBin + PATH_BINS) % PATH_BINS;
+    if (gap > 1 && gap < PATH_BINS / 3) {
+      point.fromArray(path.bins, path.lastBin * 3);
+      for (let k = 1; k < gap; k++) {
+        const j = (path.lastBin + k) % PATH_BINS;
+        point.lerp(_tip, 1 / (gap - k + 1));
+        point.toArray(path.bins, j * 3);
+      }
+    }
+    path.lastBin = bin;
+    _tip.toArray(path.bins, bin * 3);
+    for (let i = 0; i < PATH_BINS; i++) {
+      const j = (i + 1) % PATH_BINS;
+      path.segments.set(path.bins.subarray(i * 3, i * 3 + 3), i * 6);
+      path.segments.set(path.bins.subarray(j * 3, j * 3 + 3), i * 6 + 3);
+    }
+    (path.geo.attributes.instanceStart as THREE.InterleavedBufferAttribute).data.needsUpdate = true;
+  }
+}
+
+const HIGHLIGHT = new THREE.MeshStandardMaterial({
+  color: 0xf0269b,
+  emissive: 0xc0126f,
+  emissiveIntensity: 0.55,
+  roughness: 0.45,
+  transparent: true,
+  opacity: 0.93,
+  side: THREE.DoubleSide,
+});
+
+/** Фарбує органи, що зараз гасять порив */
+export interface Highlighted {
+  /** меш → орган, що зараз виділений рожевим (для підказок) */
+  meshes: Map<THREE.Object3D, Organ>;
+  /** сторони, крила яких виділені: 1 — праве (+x), -1 — ліве */
+  wingSides: Set<1 | -1>;
+}
+
+export function highlightOrgans(rig: AnimalRig, organs: Organ[], control: Control): Highlighted {
+  const wanted = new Map<THREE.Object3D, Organ>();
+  const wingSides = new Set<1 | -1>();
+  const add = (organ: Organ, ...groups: Array<THREE.Object3D | undefined>) => {
+    for (const group of groups) {
+      group?.traverse((child) => {
+        if (child instanceof THREE.Mesh && !rig.halterePlanes.includes(child)) wanted.set(child, organ);
+      });
+    }
+  };
+  const right = [rig.rightForeShoulder, rig.rightHindPivot];
+  const left = [rig.leftForeShoulder, rig.leftHindPivot];
+  // корекція не потрібна — нічого не виділяємо
+  if (control.correcting > 0.12) {
+    for (const organ of organs) {
+      if (organ === 'wings') {
+        add(organ, ...right, ...left);
+        wingSides.add(1).add(-1);
+      }
+      if (organ === 'wing') {
+        const strength = (c: SideControl) => c.amp + Math.abs(c.pitch) * 0.1 + c.pitch * 0.5;
+        const rightWins = strength(control.right) >= strength(control.left);
+        add(organ, ...(rightWins ? right : left));
+        wingSides.add(rightWins ? 1 : -1);
+      }
+      if (organ === 'tail') add(organ, rig.tail);
+      if (organ === 'abdomen') add(organ, rig.abdomen);
+      if (organ === 'legs') add(organ, ...rig.legs.map((l) => l.group));
+      if (organ === 'halteres') add(organ, rig.rightHaltere, rig.leftHaltere);
+      if (organ === 'antennae') add(organ, ...rig.antennae);
+      if (organ === 'elytra') add(organ, rig.rightElytra, rig.leftElytra);
+    }
+  }
+  rig.root.traverse((child) => {
+    if (!(child instanceof THREE.Mesh) || child instanceof LineSegments2) return;
+    const original = child.userData.originalMaterial as THREE.Material | undefined;
+    if (wanted.has(child)) {
+      if (!original) {
+        child.userData.originalMaterial = child.material;
+        child.material = HIGHLIGHT;
+      }
+    } else if (original) {
+      child.material = original;
+      delete child.userData.originalMaterial;
+    }
+  });
+  return { meshes: wanted, wingSides };
+}
+
+function updateVortices(rig: AnimalRig, pose: WingPose, visible: boolean): void {
+  if (!rig.vortices.length) return;
+  const n = rig.cycle.length;
+  const sample = rig.cycle[Math.round(pose.phase * n) % n];
+  const peak = { fore: 1e-9, hind: 1e-9 };
+  for (const c of rig.cycle) {
+    peak.fore = Math.max(peak.fore, c.force.fore.length());
+    peak.hind = Math.max(peak.hind, c.force.hind.length());
+  }
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const te = new THREE.Vector3();
+  const back = new THREE.Vector3();
+  const up = new THREE.Vector3();
+  for (const line of rig.vortices) {
+    const info = line.userData.leading as { geo: THREE.BufferGeometry; side: 1 | -1; group: WingGroup; cols: number; rows: number; mesh: THREE.Mesh };
+    const force = sample.force[info.group];
+    const strength = force.length() / peak[info.group];
+    line.visible = visible && strength > 0.3;
+    if (!line.visible) continue;
+    line.material.opacity = Math.min(1, strength);
+    // бік розрідження — той, куди дивиться аеродинамічна сила
+    up.copy(force).normalize();
+    up.x *= info.side;
+    const pos = info.geo.attributes.position as THREE.BufferAttribute;
+    const buffer = (line.geometry.attributes.instanceStart as THREE.InterleavedBufferAttribute).data;
+    const out = buffer.array as Float32Array;
+    const point = (u: number, strand: number, target: THREE.Vector3) => {
+      const row = u * (info.rows - 1);
+      const i0 = Math.floor(row);
+      const i1 = Math.min(info.rows - 1, i0 + 1);
+      const f = row - i0;
+      target.fromBufferAttribute(pos, i0 * info.cols).lerp(a.fromBufferAttribute(pos, i1 * info.cols), f);
+      te.fromBufferAttribute(pos, i0 * info.cols + info.cols - 1);
+      info.mesh.localToWorld(target);
+      info.mesh.localToWorld(te);
+      back.subVectors(te, target).normalize();
+      const r = (0.012 + 0.055 * u) * Math.min(1, strength);
+      const angle = u * 34 - pose.phase * 90 + (strand * Math.PI * 2) / 3;
+      target.addScaledVector(up, r * (1 + Math.cos(angle))).addScaledVector(back, r * (1 + Math.sin(angle)));
+      rig.root.worldToLocal(target);
+    };
+    let k = 0;
+    const p0 = new THREE.Vector3();
+    for (let strand = 0; strand < 3; strand++) {
+      for (let i = 0; i < 60; i++) {
+        point(0.08 + (i / 60) * 0.74, strand, p0);
+        point(0.08 + ((i + 1) / 60) * 0.74, strand, b);
+        out.set([p0.x, p0.y, p0.z, b.x, b.y, b.z], k);
+        k += 6;
+      }
+    }
+    buffer.needsUpdate = true;
+  }
+}
+
+export function updateAnimalRig(
+  rig: AnimalRig,
+  specimenId: SpecimenId,
+  pose: WingPose,
+  showTrajectory: boolean,
+  control: Control = neutralControl(),
+  controlActive = false,
+  organs: Organ[] = [],
+  showWingPaths = showTrajectory,
+): Highlighted {
+  const highlighted = highlightOrgans(rig, organs, control);
+  poseAnimalRig(rig, pose, control);
+  rig.root.updateMatrixWorld(true);
+
+  // жива траєкторія кінчиків: лишається і в маневрі, і під час стабілізації
+  rig.trajectoryGroup.visible = showWingPaths;
+  if (showWingPaths) {
+    recordWingPaths(rig, Math.floor(pose.phase * PATH_BINS) % PATH_BINS);
+    for (const path of rig.wingPaths) {
+      path.material.color.setHex(highlighted.wingSides.has(path.side) ? PATH_COLORS.highlight : path.baseColor);
+    }
+  }
+  for (const arc of rig.halterePlanes) {
+    (arc.material as THREE.MeshBasicMaterial).opacity = 0.18 + control.gust * 0.5;
+    arc.visible = showTrajectory || controlActive;
+  }
   const markerMat = rig.wingtipMarkerRight.material as THREE.MeshStandardMaterial;
-  markerMat.color.setHex(phaseColor);
-  markerMat.emissive.setHex(phaseColor);
-
-  const useHindTip =
-    specimenId === 'strepsiptera' ||
-    specimenId === 'beetle' ||
-    specimenId === 'cetonia' ||
-    specimenId === 'ptiliidae' ||
-    specimenId === 'earwig';
-  const span =
-    specimenId === 'pterosaur'
-      ? 2.15
-      : specimenId === 'bat' || specimenId === 'columba'
-        ? 1.75
-        : specimenId === 'dragonfly' || specimenId === 'butterfly'
-          ? 1.55
-          : 1.35;
-  const flap = useHindTip ? pose.hindFlap : pose.foreFlap;
-  const sweep = useHindTip ? pose.hindSweep : pose.foreSweep;
-  const fold = useHindTip ? pose.hindFold : pose.foreFold;
-  const effSpan = span * (1 - fold * 0.36);
-
-  const tipX = Math.cos(flap) * Math.cos(sweep) * effSpan;
-  const tipY = Math.sin(flap) * effSpan + pose.bodyHeave;
-  const tipZ = -Math.sin(sweep) * effSpan * 0.72 + (useHindTip ? -0.18 : 0.08);
-
-  rig.wingtipMarkerRight.position.set(tipX, tipY, tipZ);
-  rig.wingtipMarkerLeft.position.set(-tipX, tipY, tipZ);
+  markerMat.color.setHex(PHASE_HEX[pose.phaseKind]);
+  markerMat.emissive.setHex(PHASE_HEX[pose.phaseKind]);
+  rig.tipRight.getWorldPosition(rig.wingtipMarkerRight.position);
+  rig.tipLeft.getWorldPosition(rig.wingtipMarkerLeft.position);
+  rig.root.worldToLocal(rig.wingtipMarkerRight.position);
+  rig.root.worldToLocal(rig.wingtipMarkerLeft.position);
+  if (rig.contact.length) {
+    rig.wingtipMarkerRight.position.x = Math.max(rig.wingtipMarkerRight.position.x, 0.004);
+    rig.wingtipMarkerLeft.position.x = Math.min(rig.wingtipMarkerLeft.position.x, -0.004);
+  }
   rig.wingtipMarkerRight.visible = showTrajectory;
   rig.wingtipMarkerLeft.visible = showTrajectory;
 
-  const vortexActive = pose.phaseKind === 'reversal' && showTrajectory;
-  const vMat = rig.vortexRingRight.material as THREE.MeshBasicMaterial;
-  vMat.opacity = vortexActive ? 0.65 : 0.0;
-  rig.vortexRingRight.visible = vortexActive;
-  rig.vortexRingLeft.visible = vortexActive;
-  if (vortexActive) {
-    rig.vortexRingRight.position.set(tipX * 0.85, tipY, tipZ);
-    rig.vortexRingLeft.position.set(-tipX * 0.85, tipY, tipZ);
-    rig.vortexRingRight.rotation.y = pose.phase * Math.PI * 8;
-    rig.vortexRingLeft.rotation.y = -pose.phase * Math.PI * 8;
-  }
+  updateVortices(rig, pose, showTrajectory);
+  rig.clapJet.visible = showTrajectory && specimenId === 'butterfly' && (pose.phase < 0.1 || pose.phase > 0.94);
+  return highlighted;
 }
 
 export function disposeAnimalRig(rig: AnimalRig): void {

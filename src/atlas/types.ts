@@ -20,14 +20,9 @@ export type SpecimenId =
 
 export type StrokePhaseKind = 'downstroke' | 'reversal' | 'upstroke';
 
-export type FlightModeOption = 'default' | 'alt';
+export type FlightModeOption = 'default' | 'alt' | 'turn' | 'pivot' | 'sideways';
 
 export type CameraPreset = 'iso' | 'front' | 'side' | 'top';
-
-export interface SpecimenModeConfig {
-  defaultLabel: string;
-  altLabel: string;
-}
 
 export interface SpecimenConfig {
   id: SpecimenId;
@@ -41,21 +36,24 @@ export interface SpecimenConfig {
   wingCountLabelUk: string;
   bodyScale: number;
   photoUrl: string;
-  modeConfig?: SpecimenModeConfig;
+  modes?: Array<{ id: FlightModeOption; labelUk: string }>;
+  /** показувати повзунок зсуву фаз між парами крил */
+  phaseControl?: boolean;
   summaryUk: string;
 }
 
 export interface FlightTechnique {
   id: string;
   indexLabel: string;
+  section: 'vertebrates' | 'insects';
   tabLabelUk: string;
   titleUk: string;
-  subtitleUk: string;
-  convergentGroupUk: string;
+  groupUk: string;
   specimens: SpecimenConfig[];
-  constructionUk: string;
-  aerodynamicsUk: string;
-  parallelEvolutionUk: string;
+  strokeUk: string;
+  wingUk: string;
+  stabilizationUk: string;
+  noteUk: string;
   phaseLabelsUk: {
     downstroke: string;
     reversal: string;
@@ -63,51 +61,46 @@ export interface FlightTechnique {
   };
 }
 
+/** Схоже рішення в різних типів польоту */
+export interface ConvergenceLink {
+  id: string;
+  labelUk: string;
+  color: string;
+  a: SpecimenId;
+  b: SpecimenId;
+  modeA?: FlightModeOption;
+  modeB?: FlightModeOption;
+  commonUk: string;
+  differUk: string[];
+}
+
+/** Положення однієї пари крил; знаки описані на початку kinematics.ts. Кути в радіанах. */
+export interface WingState {
+  flap: number;
+  sweep: number;
+  pitch: number;
+  camber: number;
+  twist: number;
+  bend: number;
+  /** складання (0 — розправлене) */
+  fold: number;
+}
+
 export interface WingPose {
   phase: number;
   phaseKind: StrokePhaseKind;
-  /** Primary wing vertical flap angle in radians (+up, -down) */
-  foreFlap: number;
-  /** Primary wing horizontal sweep angle in radians (+forward, -backward) */
-  foreSweep: number;
-  /** Primary wing pitch/pronation-supination twist in radians */
-  forePitch: number;
-  /** Elbow/wrist folding on return stroke (0 = extended, 1 = folded) */
-  foreFold: number;
-  /** Feather louvre opening factor (0 = closed airfoil, 1 = open slots) */
+  fore: WingState;
+  hind: WingState;
+  /** додатковий тангаж кисті відносно «руки» (+ супінація) */
+  handPitch: number;
+  /** прогин кисті окремо від «руки» (кажан, птахи) */
+  handCamber: number;
   featherGap: number;
-  /** Passive wing camber deflection (-negative, +positive downward dome) */
-  camber: number;
-  /** Spanwise washout / torsional twist from wing root to tip in radians */
-  wingTwist: number;
-  /** Elastic spanwise bending opposite to stroke direction */
-  spanBend: number;
-  /** Secondary wing (hindwing) vertical flap angle in radians */
-  hindFlap: number;
-  /** Secondary wing sweep angle in radians */
-  hindSweep: number;
-  /** Secondary wing pitch angle in radians */
-  hindPitch: number;
-  /** Secondary wing fold/collapse factor (0 = open, 1 = folded) */
-  hindFold: number;
-  /** Passive elytra/tegmina glider spread factor (0 = closed, 1 = spread outward as glider wings) */
   elytraSpread: number;
-  /** Passive elytra/tegmina elevation angle in radians */
   elytraLift: number;
-  /** Passive elytra glider nose-up incidence angle in radians */
   elytraAttack: number;
-  /** Passive elytra small oscillation amplitude in radians */
   elytraOsc: number;
-  /** Haltere / pseudohaltere primary stroke-plane oscillation angle in radians */
   haltereAngle: number;
-  /** Haltere out-of-plane elliptical / curved gyroscopic sweep angle in radians */
-  haltereSweep: number;
-  /** Haltere rotational base twist in radians */
-  haltereTwist: number;
-  /** Body vertical heave offset */
   bodyHeave: number;
-  /** Body pitch angle in radians */
   bodyPitch: number;
-  /** Normalized lift/force indicator for telemetry display (0..1) */
-  liftShare: number;
 }

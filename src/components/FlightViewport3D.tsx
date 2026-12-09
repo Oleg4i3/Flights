@@ -2,21 +2,34 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { FLIGHT_TECHNIQUES } from '../atlas/atlasData';
+import { L, dec } from '../i18n';
 import { getWingPose, wrapPhase } from '../atlas/kinematics';
+import { FLIGHT_FACTS, formatLengthUk, getMotion, MANEUVER_BEATS, niceLength } from '../atlas/motion';
+import { createGround, GROUND_Y } from '../three/ground';
+import { getControl, maneuverOrgans, organName, organRoleUk, organsFor, type ControlKind, type Disturbance, type Organ } from '../atlas/stability';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
+import type { Highlighted } from '../three/animalModels';
 import type { CameraPreset, FlightModeOption, SpecimenId, StrokePhaseKind } from '../atlas/types';
 import { buildAnimalRig, disposeAnimalRig, updateAnimalRig, type AnimalRig } from '../three/animalModels';
 
 interface FlightViewport3DProps {
   specimenId: SpecimenId;
   mode: FlightModeOption;
+  hindLeadDeg: number;
+  disturbance: Disturbance;
   isPlaying: boolean;
   visualHz: number;
   manualPhase: number;
   scrubTrigger: number;
   showTrajectory: boolean;
+  /** траєкторії кінчиків крил (окремо від вихорів і маркерів) */
+  showWingPaths?: boolean;
   cameraPreset: CameraPreset;
   cameraPresetTrigger: number;
-  onPhaseSync: (phase: number, phaseKind: StrokePhaseKind, liftShare: number) => void;
+  onPhaseSync: (phase: number, phaseKind: StrokePhaseKind) => void;
+  /** спільний годинник фази для порівняння двох моделей */
+  phaseSource?: () => number;
 }
 
 const CAMERA_PRESETS: Record<CameraPreset, { pos: [number, number, number]; target: [number, number, number] }> = {
@@ -26,49 +39,67 @@ const CAMERA_PRESETS: Record<CameraPreset, { pos: [number, number, number]; targ
   top: { pos: [0, 3.85, 0.35], target: [0, 0, 0] },
 };
 
+const REAL_HZ = new Map(FLIGHT_TECHNIQUES.flatMap((t) => t.specimens.map((s) => [s.id, s.realHz] as const)));
+
 const _targetPos = new THREE.Vector3();
 const _targetLook = new THREE.Vector3();
 
 export function FlightViewport3D({
   specimenId,
   mode,
+  hindLeadDeg,
+  disturbance,
   isPlaying,
   visualHz,
   manualPhase,
   scrubTrigger,
   showTrajectory,
+  showWingPaths,
   cameraPreset,
   cameraPresetTrigger,
   onPhaseSync,
+  phaseSource,
 }: FlightViewport3DProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const scaleBarRef = useRef<HTMLDivElement | null>(null);
+  const scaleLabelRef = useRef<HTMLSpanElement | null>(null);
+  const motionLabelRef = useRef<HTMLDivElement | null>(null);
+  const tooltipRef = useRef<HTMLDivElement | null>(null);
 
   // Store reactive props in refs so WebGLRenderer mounts once and never resets on HUD state changes
   const stateRef = useRef({
     specimenId,
     mode,
+    hindLeadDeg,
+    disturbance,
     isPlaying,
     visualHz,
     manualPhase,
     scrubTrigger,
     showTrajectory,
+    showWingPaths,
     cameraPreset,
     cameraPresetTrigger,
     onPhaseSync,
+    phaseSource,
   });
 
   stateRef.current = {
     specimenId,
     mode,
+    hindLeadDeg,
+    disturbance,
     isPlaying,
     visualHz,
     manualPhase,
     scrubTrigger,
     showTrajectory,
+    showWingPaths,
     cameraPreset,
     cameraPresetTrigger,
     onPhaseSync,
+    phaseSource,
   };
 
   useEffect(() => {
@@ -110,7 +141,7 @@ export function FlightViewport3D({
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
-    renderer.domElement.setAttribute('aria-label', 'Інтерактивна 3D-сцена польоту');
+    renderer.domElement.setAttribute('aria-label', L('Інтерактивна 3D-сцена польоту', 'Interactive 3D flight scene'));
     container.appendChild(renderer.domElement);
 
     const handleContextLost = (e: Event) => {
@@ -165,53 +196,46 @@ export function FlightViewport3D({
     rimLight.position.set(-3.5, 2.2, -3.5);
     scene.add(rimLight);
 
-    // Subtle measurement stage / grounded reference ring below flying animal
-    const floorGeo = new THREE.CircleGeometry(3.2, 48);
-    floorGeo.rotateX(-Math.PI / 2);
-    const floorMat = new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      roughness: 0.92,
-      metalness: 0.02,
-    });
-    const floorMesh = new THREE.Mesh(floorGeo, floorMat);
-    floorMesh.position.y = -1.42;
-    floorMesh.receiveShadow = !isSoftwareGl;
-    scene.add(floorMesh);
-
-    const ringGeo = new THREE.RingGeometry(1.78, 1.82, 64);
-    ringGeo.rotateX(-Math.PI / 2);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0x94a3b8,
-      transparent: true,
-      opacity: 0.45,
-      side: THREE.DoubleSide,
-    });
-    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-    ringMesh.position.y = -1.4;
-    scene.add(ringMesh);
-
-    const gridHelper = new THREE.GridHelper(4.8, 12, 0xcbd5e1, 0xdbeafe);
-    gridHelper.position.y = -1.41;
-    scene.add(gridHelper);
-
-    // Soft radial contact shadow directly under flying specimen
-    const shadowDiscGeo = new THREE.CircleGeometry(0.85, 32);
-    shadowDiscGeo.rotateX(-Math.PI / 2);
-    const shadowDiscMat = new THREE.MeshBasicMaterial({
-      color: 0x0f172a,
-      transparent: true,
-      opacity: 0.14,
-      depthWrite: false,
-    });
-    const shadowDisc = new THREE.Mesh(shadowDiscGeo, shadowDiscMat);
-    shadowDisc.position.y = -1.39;
-    scene.add(shadowDisc);
+    const ground = createGround();
+    scene.add(ground.mesh);
+    // слід на землі під час маневрів
+    const trailGeo = new THREE.BufferGeometry();
+    const trailPositions = new Float32Array(600 * 3);
+    trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPositions, 3));
+    const trailMat = new THREE.LineBasicMaterial({ color: 0xea580c });
+    const trail = new THREE.Line(trailGeo, trailMat);
+    trail.frustumCulled = false;
+    scene.add(trail);
+    let history: Array<{ x: number; z: number; beats: number }> = [];
 
     // Active animal rig
     let activeSpecimen: SpecimenId = stateRef.current.specimenId;
     let activeMode: FlightModeOption = stateRef.current.mode;
-    let rig: AnimalRig = buildAnimalRig(activeSpecimen, activeMode);
+    let activeLead = stateRef.current.hindLeadDeg;
+    let rig: AnimalRig = buildAnimalRig(activeSpecimen, activeMode, { hindLeadDeg: activeLead });
     scene.add(rig.root);
+    // великим крилам потрібен ширший кадр
+    const frameFor = (id: SpecimenId) => {
+      camera.zoom = id === 'bat' || id === 'pterosaur' ? 0.76 : 1;
+      camera.updateProjectionMatrix();
+    };
+    frameFor(activeSpecimen);
+
+    // масштаб: скільки метрів в одиниці сцени
+    let metersPerUnit = 1;
+    let cell = 1;
+    let beats = 1;
+    let travel = { x: 0, z: 0 };
+    let lastPhase: number | null = null;
+    const rescale = () => {
+      const modelSpan = 2 * Math.max(...rig.cycle.map((c) => Math.abs(c.tipRight.x)));
+      metersPerUnit = FLIGHT_FACTS[activeSpecimen].span / modelSpan;
+      cell = niceLength(0.9 * metersPerUnit) / metersPerUnit;
+      beats = 1;
+      history = [];
+      lastPhase = null;
+    };
+    rescale();
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -224,6 +248,88 @@ export function FlightViewport3D({
       isCameraTransitioning = false;
     };
     controls.addEventListener('start', onControlStart);
+
+    // дуга-індикатор пориву навколо відповідної осі
+    const gustGeo = new THREE.TorusGeometry(1.15, 0.022, 8, 48, Math.PI * 0.7);
+    const gustMat = new THREE.MeshBasicMaterial({ color: 0xdc2626, transparent: true });
+    const gustArc = new THREE.Mesh(gustGeo, gustMat);
+    const gustHeadGeo = new THREE.ConeGeometry(0.07, 0.18, 12);
+    const gustHead = new THREE.Mesh(gustHeadGeo, gustMat);
+    gustHead.position.set(1.15 * Math.cos(Math.PI * 0.7), 1.15 * Math.sin(Math.PI * 0.7), 0);
+    gustHead.rotation.z = Math.PI * 0.7;
+    gustArc.add(gustHead);
+    gustArc.visible = false;
+    scene.add(gustArc);
+    let controlTime = 0;
+    let highlighted: Highlighted | null = null;
+
+    // підказка при наведенні на рожевий орган
+    const box = new THREE.Box3();
+    const corner = new THREE.Vector3();
+    let pointerPx: { x: number; y: number } | null = null;
+    // Рухомі й дрібні органи важко влучити точно, тому шукаємо найближчий рожевий орган
+    // у екранному прямокутнику з запасом і повторюємо пошук, поки тварина рухається.
+    const updateTooltip = () => {
+      const tip = tooltipRef.current;
+      if (!tip) return;
+      let organ: Organ | undefined;
+      if (pointerPx && highlighted?.meshes.size) {
+        const rect = renderer.domElement.getBoundingClientRect();
+        const margin = 26;
+        let best = Infinity;
+        for (const [mesh, name] of highlighted.meshes) {
+          if (!(mesh instanceof THREE.Mesh) || !mesh.visible) continue;
+          box.setFromObject(mesh, true);
+          if (box.isEmpty()) continue;
+          let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+          for (let i = 0; i < 8; i++) {
+            corner.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).project(camera);
+            const px = ((corner.x + 1) / 2) * rect.width;
+            const py = ((1 - corner.y) / 2) * rect.height;
+            x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py);
+          }
+          if (pointerPx.x < x0 - margin || pointerPx.x > x1 + margin || pointerPx.y < y0 - margin || pointerPx.y > y1 + margin) continue;
+          const d = Math.hypot(pointerPx.x - (x0 + x1) / 2, pointerPx.y - (y0 + y1) / 2);
+          if (d < best) {
+            best = d;
+            organ = name;
+          }
+        }
+      }
+      if (!organ) {
+        tip.style.display = 'none';
+        return;
+      }
+      const label = organName(organ);
+      const title = label.charAt(0).toUpperCase() + label.slice(1);
+      const text = organRoleUk(activeSpecimen, organ, activeMode);
+      if (tip.dataset.key !== `${organ}|${text}`) {
+        tip.dataset.key = `${organ}|${text}`;
+        tip.replaceChildren();
+        const strong = document.createElement('div');
+        strong.className = 'font-semibold text-pink-700';
+        strong.textContent = `${title} — ${L('стабілізує', 'stabilizes')}`;
+        const body = document.createElement('div');
+        body.textContent = text;
+        tip.append(strong, body);
+      }
+      tip.style.display = 'block';
+      const rect = renderer.domElement.getBoundingClientRect();
+      tip.style.left = `${Math.max(4, Math.min(pointerPx!.x + 14, rect.width - 270))}px`;
+      tip.style.top = `${Math.max(4, Math.min(pointerPx!.y + 14, rect.height - 100))}px`;
+    };
+    const onPointerMove = (event: PointerEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointerPx = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+      updateTooltip();
+    };
+    const onPointerLeave = () => {
+      pointerPx = null;
+      if (tooltipRef.current) tooltipRef.current.style.display = 'none';
+    };
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
+    renderer.domElement.addEventListener('pointerleave', onPointerLeave);
+    let activeControl: ControlKind = 'off';
 
     let phase = stateRef.current.manualPhase;
     let lastScrubTrigger = stateRef.current.scrubTrigger;
@@ -275,13 +381,16 @@ export function FlightViewport3D({
       const cur = stateRef.current;
 
       // Rebuild 3D rig if specimen or flight mode changed
-      if (cur.specimenId !== activeSpecimen || cur.mode !== activeMode) {
+      if (cur.specimenId !== activeSpecimen || cur.mode !== activeMode || cur.hindLeadDeg !== activeLead) {
+        activeLead = cur.hindLeadDeg;
         scene.remove(rig.root);
         disposeAnimalRig(rig);
         activeSpecimen = cur.specimenId;
         activeMode = cur.mode;
-        rig = buildAnimalRig(activeSpecimen, activeMode);
+        rig = buildAnimalRig(activeSpecimen, activeMode, { hindLeadDeg: activeLead });
         scene.add(rig.root);
+        frameFor(activeSpecimen);
+        rescale();
       }
 
       // Trigger smooth damped camera transition on preset click
@@ -307,24 +416,74 @@ export function FlightViewport3D({
       }
 
       // Advance phase if playing, or accept manual scrubbing
-      if (cur.scrubTrigger !== lastScrubTrigger) {
+      if (cur.phaseSource) {
+        phase = cur.phaseSource();
+      } else if (cur.scrubTrigger !== lastScrubTrigger) {
         lastScrubTrigger = cur.scrubTrigger;
         phase = wrapPhase(cur.manualPhase);
       } else if (cur.isPlaying) {
         phase = wrapPhase(phase + dt * cur.visualHz);
       }
 
-      const pose = getWingPose(activeSpecimen, phase, activeMode);
-      updateAnimalRig(rig, activeSpecimen, pose, cur.showTrajectory);
+      const pose = getWingPose(activeSpecimen, phase, activeMode, { hindLeadDeg: activeLead });
+      const kind: ControlKind =
+        activeSpecimen === 'bat' && activeMode === 'turn' ? 'turn' : MANEUVER_BEATS[activeMode] ? 'off' : cur.disturbance;
+      if (kind !== activeControl) {
+        activeControl = kind;
+        controlTime = 0;
+      } else if (cur.isPlaying) {
+        controlTime += dt;
+      }
+      // рух відносно землі рахується в помахах, тому пауза й повзунок фази зупиняють і землю
+      let dBeats = lastPhase === null ? 0 : phase - lastPhase;
+      dBeats -= Math.round(dBeats);
+      lastPhase = phase;
+      beats = Math.max(0, beats + dBeats);
+      const hz = REAL_HZ.get(activeSpecimen)!;
+      const motion = getMotion(activeSpecimen, activeMode, beats, hz);
+      travel.x += (motion.vx / hz) * dBeats / metersPerUnit;
+      travel.z += (motion.vz / hz) * dBeats / metersPerUnit;
+      ground.update(cell, travel.x, travel.z);
 
-      // Modulate subtle contact shadow scale with body heave
-      const shadowScale = 1 - pose.bodyHeave * 0.4;
-      shadowDisc.scale.set(shadowScale, shadowScale, 1);
+      const control = motion.control ?? getControl(kind, controlTime);
+      if (activeMode === 'turn' && !motion.control) control.yaw = motion.heading;
+      const maneuver = MANEUVER_BEATS[activeMode];
+      const gusting = kind === 'roll' || kind === 'pitch' || kind === 'yaw';
+      const organs = gusting ? organsFor(activeSpecimen, kind) : maneuverOrgans(activeSpecimen, activeMode);
+      highlighted = updateAnimalRig(rig, activeSpecimen, pose, cur.showTrajectory, control, kind !== 'off' || !!maneuver, [...organs], cur.showWingPaths ?? cur.showTrajectory);
+      if (pointerPx) updateTooltip();
+
+      if (maneuver) {
+        if (dBeats > 0) history.push({ x: travel.x, z: travel.z, beats });
+        history = history.filter((p) => beats - p.beats < maneuver && p.beats <= beats).slice(-600);
+      }
+      trail.visible = !!maneuver && history.length > 1;
+      history.forEach((p, i) => trailPositions.set([p.x - travel.x, GROUND_Y + 0.02, p.z - travel.z], i * 3));
+      trailGeo.setDrawRange(0, history.length);
+      trailGeo.attributes.position.needsUpdate = true;
+
+      if (scaleBarRef.current && scaleLabelRef.current && motionLabelRef.current) {
+        const pxPerUnit =
+          ((container!.clientHeight / 2) * camera.zoom) /
+          (Math.tan((camera.fov * Math.PI) / 360) * camera.position.distanceTo(controls.target));
+        scaleBarRef.current.style.width = `${Math.round(cell * pxPerUnit)}px`;
+        scaleLabelRef.current.textContent = formatLengthUk(cell * metersPerUnit);
+        const speed = Math.hypot(motion.vx, motion.vz);
+        const perBeat = speed > 0 ? ` · ≈ ${dec(String(Number(speed.toPrecision(2))))} ${L('м/с', 'm/s')}, ${L('за помах', 'per beat')} ${formatLengthUk(speed / hz)}` : '';
+        motionLabelRef.current.textContent = motion.noteUk + perBeat;
+      }
+
+      gustArc.visible = gusting && control.gust > 0.02;
+      gustMat.opacity = control.gust;
+      // крен — навколо поздовжньої осі, тангаж — поперечної, рискання — вертикальної
+      if (kind === 'roll') gustArc.rotation.set(0, 0, 0);
+      else if (kind === 'pitch') gustArc.rotation.set(0, -Math.PI / 2, 0);
+      else gustArc.rotation.set(-Math.PI / 2, 0, 0);
 
       // Sync lightweight phase readout to React HUD at <= 10 Hz
       if (now - lastUiSync > 100 || !cur.isPlaying) {
         lastUiSync = now;
-        cur.onPhaseSync(phase, pose.phaseKind, pose.liftShare);
+        cur.onPhaseSync(phase, pose.phaseKind);
       }
 
       controls.update();
@@ -345,19 +504,20 @@ export function FlightViewport3D({
       clearTimeout(frameId);
       resizeObserver.disconnect();
       controls.removeEventListener('start', onControlStart);
+      renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
       controls.dispose();
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
 
       scene.remove(rig.root);
       disposeAnimalRig(rig);
-      floorGeo.dispose();
-      floorMat.dispose();
-      ringGeo.dispose();
-      ringMat.dispose();
-      gridHelper.dispose();
-      shadowDiscGeo.dispose();
-      shadowDiscMat.dispose();
+      gustGeo.dispose();
+      gustHeadGeo.dispose();
+      gustMat.dispose();
+      ground.dispose();
+      trailGeo.dispose();
+      trailMat.dispose();
       envTex.dispose();
 
       renderer.dispose();
@@ -374,14 +534,29 @@ export function FlightViewport3D({
         data-testid="flight-3d-canvas"
         className="w-full h-full cursor-grab active:cursor-grabbing"
       />
+      {/* лінійка масштабу: довжина дорівнює стороні клітинки землі */}
+      <div className="pointer-events-none absolute bottom-2 left-2 max-w-[92%] rounded-lg bg-white/85 px-2.5 py-1.5 text-[11px] text-slate-700">
+        <div className="flex items-center gap-2">
+          <div ref={scaleBarRef} className="h-2 border-x-2 border-b-2 border-slate-900" />
+          <span ref={scaleLabelRef} className="font-mono-tabular font-semibold text-slate-900" />
+          <span className="text-slate-500">{L('= масштаб', '= scale')}</span>
+        </div>
+        <div ref={motionLabelRef} className="mt-0.5" />
+      </div>
+      <div
+        ref={tooltipRef}
+        role="tooltip"
+        style={{ display: 'none' }}
+        className="pointer-events-none absolute z-10 w-64 rounded-lg border border-pink-200 bg-white/95 px-2.5 py-2 text-[11px] leading-snug text-slate-700 shadow-md"
+      />
       {contextLost && (
         <div className="absolute inset-0 flex items-center justify-center bg-slate-100 p-6 text-center">
           <div className="max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
             <h3 className="text-base font-semibold text-slate-900">
-              3D-рендеринг тимчасово призупинено
+              {L('3D-рендеринг тимчасово призупинено', '3D rendering temporarily paused')}
             </h3>
             <p className="mt-2 text-sm text-slate-600">
-              Контекст WebGL було втрачено або не підтримується у поточному вікні. Перезавантажте сторінку для відновлення 3D-сцени.
+              {L('Контекст WebGL було втрачено або не підтримується у поточному вікні. Перезавантажте сторінку для відновлення 3D-сцени.', 'The WebGL context was lost or is not supported in this window. Reload the page to restore the 3D scene.')}
             </p>
           </div>
         </div>

@@ -1,59 +1,73 @@
-import { useEffect, useRef } from 'react';
-import type { FlightTechnique } from '../atlas/types';
+import { getLinks } from '../atlas/localized';
+import { L } from '../i18n';
+import type { ConvergenceLink, FlightTechnique } from '../atlas/types';
 
 interface TechniqueTabsProps {
   techniques: FlightTechnique[];
-  activeId: string;
+  activeId: string | null;
+  activeLink: ConvergenceLink | null;
   onSelect: (id: string) => void;
 }
 
-export function TechniqueTabs({ techniques, activeId, onSelect }: TechniqueTabsProps) {
-  const activeTabRef = useRef<HTMLButtonElement | null>(null);
+const SECTIONS = [
+  { id: 'vertebrates', get labelUk() { return L('Хребетні', 'Vertebrates'); } },
+  { id: 'insects', get labelUk() { return L('Комахи', 'Insects'); } },
+] as const;
 
-  useEffect(() => {
-    activeTabRef.current?.scrollIntoView({
-      behavior: 'smooth',
-      inline: 'center',
-      block: 'nearest',
-    });
-  }, [activeId]);
+const linksOf = (tech: FlightTechnique) =>
+  getLinks().filter((l) => tech.specimens.some((s) => s.id === l.a || s.id === l.b));
+
+export function TechniqueTabs({ techniques, activeId, activeLink, onSelect }: TechniqueTabsProps) {
+  const active = techniques.find((t) => t.id === activeId);
+  const highlighted = activeLink ? [activeLink] : active ? linksOf(active) : [];
 
   return (
-    <nav aria-label="Еволюційні техніки польоту" className="border-b border-slate-200 bg-white">
-      <div className="mx-auto max-w-[1640px] px-4 sm:px-6">
-        <div
-          role="tablist"
-          aria-label="Техніки машучого польоту"
-          className="atlas-scroll-x flex items-center gap-1.5 overflow-x-auto py-2.5 lg:grid lg:grid-cols-5 lg:overflow-visible"
-        >
-          {techniques.map((tech) => {
-            const isActive = tech.id === activeId;
-            return (
-              <button
-                key={tech.id}
-                ref={isActive ? activeTabRef : undefined}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => onSelect(tech.id)}
-                className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-left text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 ${
-                  isActive
-                    ? 'border-sky-700 bg-sky-700 text-white shadow-xs'
-                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <span
-                  className={`font-mono-tabular text-[11px] font-semibold ${
-                    isActive ? 'text-sky-100' : 'text-slate-400'
-                  }`}
-                >
-                  {tech.indexLabel}
-                </span>
-                <span className="truncate">{tech.tabLabelUk}</span>
-              </button>
-            );
-          })}
-        </div>
+    <nav aria-label={L('Типи польоту', 'Flight types')} className="border-b border-slate-200 bg-white">
+      <div className="mx-auto max-w-[1640px] space-y-1.5 px-4 py-2.5 sm:px-6">
+        {SECTIONS.map((section) => (
+          <div key={section.id} className="flex items-start gap-3">
+            <span className="w-20 shrink-0 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              {section.labelUk}
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {techniques
+                .filter((t) => t.section === section.id)
+                .map((tech) => {
+                  const isActive = tech.id === activeId;
+                  const own = linksOf(tech);
+                  // рамка кольору зв'язку показує «родича за рішенням»
+                  const partner = isActive ? undefined : highlighted.find((l) => own.includes(l));
+                  return (
+                    <button
+                      key={tech.id}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => onSelect(tech.id)}
+                      style={partner ? { borderColor: partner.color, boxShadow: `0 0 0 1px ${partner.color}` } : undefined}
+                      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 ${
+                        isActive
+                          ? 'border-sky-700 bg-sky-700 text-white shadow-xs'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                      }`}
+                    >
+                      <span className={`font-mono-tabular text-[11px] ${isActive ? 'text-sky-100' : 'text-slate-400'}`}>
+                        {tech.indexLabel}
+                      </span>
+                      {tech.tabLabelUk}
+                      {own.map((l) => (
+                        <span
+                          key={l.id}
+                          title={l.labelUk}
+                          className="h-2 w-2 rounded-full ring-1 ring-white"
+                          style={{ backgroundColor: l.color }}
+                        />
+                      ))}
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+        ))}
       </div>
     </nav>
   );

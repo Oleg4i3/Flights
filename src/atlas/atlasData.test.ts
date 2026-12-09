@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FLIGHT_TECHNIQUES } from './atlasData';
 import { computeSlowdownFactor, getWingPose } from './kinematics';
+import { CONVERGENCE_LINKS } from './links';
 
-test('atlas contains all 10 evolutionary techniques with unique IDs and valid specimens', () => {
-  assert.equal(FLIGHT_TECHNIQUES.length, 10);
+test('atlas contains 15 flight types with unique IDs and valid specimens', () => {
+  assert.equal(FLIGHT_TECHNIQUES.length, 15);
   const seenTechIds = new Set<string>();
   const seenSpecimenIds = new Set<string>();
 
@@ -27,10 +28,19 @@ test('atlas contains all 10 evolutionary techniques with unique IDs and valid sp
 
       for (const phase of [0, 0.25, 0.5, 0.75, 0.99]) {
         const pose = getWingPose(spec.id, phase, 'default');
-        assert.ok(Number.isFinite(pose.foreFlap));
-        assert.ok(Number.isFinite(pose.hindFlap));
+        assert.ok(Number.isFinite(pose.fore.flap));
+        assert.ok(Number.isFinite(pose.hind.flap));
         assert.ok(Number.isFinite(pose.bodyHeave));
       }
     }
+  }
+});
+
+test('similarity links join specimens of different flight types', () => {
+  const typeOf = new Map(FLIGHT_TECHNIQUES.flatMap((t) => t.specimens.map((s) => [s.id, t.id] as const)));
+  assert.equal(typeOf.size, 18);
+  for (const link of CONVERGENCE_LINKS) {
+    assert.ok(typeOf.get(link.a) && typeOf.get(link.b), link.id);
+    assert.notEqual(typeOf.get(link.a), typeOf.get(link.b), `${link.id} joins one type with itself`);
   }
 });

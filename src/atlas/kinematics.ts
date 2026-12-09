@@ -1,6 +1,18 @@
-import type { FlightModeOption, StrokePhaseKind, WingPose } from './types';
+/**
+ * Єдина система знаків для всіх крил (праве крило; ліве — дзеркально):
+ *   flap   + кінчик вгору
+ *   sweep  + кінчик уперед (до голови)
+ *   pitch  + передня кромка вгору (супінація); 0 — хорда горизонтальна кромкою вперед;
+ *            >90° — крило перевернуте (зворотний хід при зависанні)
+ *   twist  + кінчик закручений передньою кромкою вгору
+ *   camber + купол у бік анатомічної спинної сторони
+ *   bend   + кінчик вигнутий у бік спинної сторони
+ * Робочий напівхід (вниз / уперед) — фаза 0…0,5; зворотний — 0,5…1.
+ */
+import type { FlightModeOption, StrokePhaseKind, WingPose, WingState } from './types';
 
 const TWO_PI = Math.PI * 2;
+const DEG = Math.PI / 180;
 
 export function wrapPhase(phase: number): number {
   const wrapped = phase % 1;
@@ -15,30 +27,17 @@ export function computeSlowdownFactor(realHz: number, visualHz: number): number 
 }
 
 export function formatSlowdownUk(factor: number): string {
-  if (!Number.isFinite(factor) || factor <= 0) {
-    return '1×';
-  }
-  if (Math.abs(factor - 1) < 0.05) {
-    return '1× (реальний час)';
-  }
-  if (factor < 1) {
-    return `${factor.toFixed(2).replace('.', ',')}× (пришвидшено)`;
-  }
-  if (factor < 10) {
-    return `${factor.toFixed(1).replace('.', ',')}×`;
-  }
-  const rounded = Math.round(factor);
-  return `${rounded.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ')}×`;
+  if (!Number.isFinite(factor) || factor <= 0) return '1×';
+  if (Math.abs(factor - 1) < 0.05) return '1× (реальний час)';
+  if (factor < 1) return `${factor.toFixed(2).replace('.', ',')}× (пришвидшено)`;
+  if (factor < 10) return `${factor.toFixed(1).replace('.', ',')}×`;
+  return `${Math.round(factor).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ')}×`;
 }
 
 export function classifyStrokePhase(phase: number): StrokePhaseKind {
   const p = wrapPhase(phase);
-  // 0.00..0.44: working downstroke/forward stroke
-  // 0.44..0.56 or 0.92..1.00: stroke reversal / rotation / vortex shedding
-  // 0.56..0.92: return stroke / upstroke
-  if (p < 0.44) return 'downstroke';
-  if (p < 0.56 || p >= 0.92) return 'reversal';
-  return 'upstroke';
+  if (p < 0.06 || p >= 0.94 || (p >= 0.44 && p < 0.56)) return 'reversal';
+  return p < 0.5 ? 'downstroke' : 'upstroke';
 }
 
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
@@ -48,402 +47,556 @@ const smoothstep01 = (t: number): number => {
   return c * c * (3 - 2 * c);
 };
 
-/** Smooth periodic blend: ~0 during downstroke/forward (sin > 0), ~1 during upstroke/back (sin < 0) */
-const smoothUpBlend = (theta: number, sharpness = 4.2): number =>
-  0.5 - 0.5 * Math.tanh(Math.sin(theta) * sharpness);
+/** +1 на робочому напівході, −1 на зворотному, зі швидким перемиканням у крайніх точках */
+const strokeSign = (theta: number, sharp = 2.5): number =>
+  Math.tanh(Math.sin(theta) * sharp) / Math.tanh(sharp);
 
-/** Smooth non-negative rectified sine (C-infinity everywhere) */
-const smoothPos = (x: number, eps = 0.12): number =>
-  Math.max(0, 0.5 * (Math.hypot(x, eps) + x - eps));
+/** Гладка «увімкненість» зворотного напівходу (0 … ~0.9) */
+const upEnvelope = (theta: number): number => {
+  const x = -Math.sin(theta);
+  return Math.max(0, 0.5 * (Math.hypot(x, 0.12) + x - 0.12));
+};
+
+/** Періодичний сплайн Катмулла–Рома по рівновіддалених вузлах */
+function periodicSpline(keys: number[], p: number): number {
+  const n = keys.length;
+  const x = wrapPhase(p) * n;
+  const i = Math.floor(x);
+  const t = x - i;
+  const k = (j: number) => keys[(i + j + n) % n];
+  const [a, b, c, d] = [k(-1), k(0), k(1), k(2)];
+  return 0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (3 * b - a - 3 * c + d) * t ** 3);
+}
+
+const emptyWing = (): WingState => ({
+  flap: 0,
+  sweep: 0,
+  pitch: 0,
+  camber: 0,
+  twist: 0,
+  bend: 0,
+  fold: 0,
+});
+
+interface FlapSpec {
+  /** амплітуда та середнє положення взмаху */
+  flap: number;
+  flapMid?: number;
+  /** нахил площини взмаху: зверху-ззаду → вниз-уперед */
+  tilt: number;
+  sweepMid?: number;
+  /** тангаж на махові вниз (від'ємний = пронація) та вгору (додатний = супінація), градуси */
+  pitchDown: number;
+  pitchUp: number;
+  camberDown: number;
+  camberUp: number;
+  twist: number;
+  bend: number;
+  fold?: number;
+}
+
+/** Машучий політ із поступальною швидкістю */
+function flapping(theta: number, s: FlapSpec): WingState {
+  const dir = strokeSign(theta);
+  const down = (1 + dir) / 2;
+  return {
+    flap: (s.flapMid ?? 0) + s.flap * Math.cos(theta),
+    sweep: (s.sweepMid ?? 0) - s.tilt * Math.cos(theta),
+    pitch: lerp(s.pitchUp, s.pitchDown, down) * DEG,
+    camber: lerp(s.camberUp, s.camberDown, down),
+    twist: -s.twist * dir,
+    bend: s.bend * Math.sin(theta),
+    fold: (s.fold ?? 0) * upEnvelope(theta),
+  };
+}
+
+interface HoverSpec {
+  sweep: number;
+  deviation: number;
+  /** кути атаки посередині прямого й зворотного напівходів, градуси */
+  aoaDown: number;
+  aoaUp: number;
+  camber: number;
+  twistDown: number;
+  twistUp: number;
+  bend: number;
+  sharp?: number;
+}
+
+/** Зависання: горизонтальна «вісімка», крило перевертається на зворотному ході */
+function hovering(theta: number, s: HoverSpec): WingState {
+  const dir = strokeSign(theta, s.sharp ?? 2.5);
+  const down = (1 + dir) / 2;
+  return {
+    flap: s.deviation * Math.sin(theta * 2),
+    sweep: -s.sweep * Math.cos(theta),
+    pitch: lerp(180 - s.aoaUp, s.aoaDown, down) * DEG,
+    camber: s.camber * dir,
+    twist: -dir * lerp(s.twistUp, s.twistDown, down),
+    bend: s.bend * Math.sin(theta),
+    fold: 0,
+  };
+}
+
+/** Двокрилі та віялокрильці в польоті вперед: площина взмаху крутіша, ніж при зависанні */
+export const FORWARD_SPECS: Record<'fly' | 'mosquito' | 'strepsiptera', { wing: FlapSpec; bodyPitch: number }> = {
+  fly: { wing: { flap: 0.75, tilt: 0.65, pitchDown: 8, pitchUp: 78, camberDown: 0.2, camberUp: 0, twist: 0.2, bend: 0.1 }, bodyPitch: 0.1 },
+  mosquito: { wing: { flap: 0.26, tilt: 0.24, pitchDown: -5, pitchUp: 78, camberDown: 0.1, camberUp: 0, twist: 0.12, bend: 0.05 }, bodyPitch: 0.1 },
+  strepsiptera: { wing: { flap: 0.75, tilt: 0.65, pitchDown: 8, pitchUp: 78, camberDown: 0.22, camberUp: 0, twist: 0.2, bend: 0.12 }, bodyPitch: 0.1 },
+};
+
+/** Поступальна швидкість у модельних одиницях за один цикл (для оцінки сил) */
+export function airspeed(specimenId: string, mode: FlightModeOption = 'default'): number {
+  const slow = mode === 'alt';
+  switch (specimenId) {
+    case 'passer':
+      return slow ? 2 : 5;
+    case 'columba':
+      return slow ? 2 : 6;
+    case 'bat':
+      return slow ? 5 : 2;
+    case 'pterosaur':
+      return 5;
+    case 'dragonfly':
+      return mode === 'alt' || mode === 'sideways' ? 0 : 1.5;
+    case 'hummingbird':
+      return slow ? 1.2 : 0;
+    case 'hawkmoth':
+    case 'bee':
+      return slow ? 1.5 : 0;
+    case 'locust':
+      return 1.6;
+    case 'butterfly':
+      return 1.5;
+    case 'beetle':
+    case 'cetonia':
+      return 2.5;
+    case 'earwig':
+      return 1.5;
+    case 'fly':
+    case 'strepsiptera':
+      return slow ? 1.5 : 0;
+    case 'mosquito':
+      return slow ? 0.6 : 0;
+    default:
+      return 0; // зависання та мікрокомахи
+  }
+}
+
+export const DEFAULT_HIND_LEAD_DEG = 90;
+
+export interface PoseOptions {
+  /** випередження задніх крил бабки відносно передніх, градуси фази */
+  hindLeadDeg?: number;
+}
+
+/** Тангаж машучих задано відносно горизонту, тому нахил корпуса тут компенсується */
+const LEVEL_PITCH = ['passer', 'columba', 'bat', 'pterosaur', 'dragonfly', 'butterfly', 'thrips', 'beetle', 'cetonia', 'locust', 'earwig'];
+
+/** види, у яких другий режим — політ уперед замість зависання */
+const FORWARD_IN_ALT = ['hummingbird', 'hawkmoth', 'bee', 'fly', 'mosquito', 'strepsiptera'];
 
 export function getWingPose(
   specimenId: string,
   rawPhase: number,
   mode: FlightModeOption = 'default',
+  options: PoseOptions = {},
+): WingPose {
+  const pose = bodyRelativePose(specimenId, rawPhase, mode, options);
+  const forward = mode === 'alt' && FORWARD_IN_ALT.includes(specimenId);
+  if (forward || (LEVEL_PITCH.includes(specimenId) && !(specimenId === 'earwig' && mode === 'alt'))) {
+    pose.fore.pitch += pose.bodyPitch;
+    pose.hind.pitch += pose.bodyPitch;
+  }
+  return pose;
+}
+
+function bodyRelativePose(
+  specimenId: string,
+  rawPhase: number,
+  mode: FlightModeOption = 'default',
+  options: PoseOptions = {},
 ): WingPose {
   const p = wrapPhase(rawPhase);
   const theta = p * TWO_PI;
-  const phaseKind = classifyStrokePhase(p);
+  const dir = strokeSign(theta);
+  const alt = mode === 'alt';
 
-  const upBlend = smoothUpBlend(theta, 4.2);
-  const upEnv = smoothPos(-Math.sin(theta), 0.12);
-  const downEnv = smoothPos(Math.sin(theta), 0.12);
-
-  // Base pose template
   const pose: WingPose = {
     phase: p,
-    phaseKind,
-    foreFlap: 0,
-    foreSweep: 0,
-    forePitch: 0,
-    foreFold: 0,
+    phaseKind: classifyStrokePhase(p),
+    fore: emptyWing(),
+    hind: emptyWing(),
+    handPitch: 0,
+    handCamber: 0,
     featherGap: 0,
-    camber: 0.2,
-    wingTwist: 0,
-    spanBend: 0,
-    hindFlap: 0,
-    hindSweep: 0,
-    hindPitch: 0,
-    hindFold: 0,
     elytraSpread: 0,
     elytraLift: 0,
     elytraAttack: 0,
     elytraOsc: 0,
     haltereAngle: 0,
-    haltereSweep: 0,
-    haltereTwist: 0,
     bodyHeave: 0,
     bodyPitch: 0,
-    liftShare: 0.5,
   };
 
   switch (specimenId) {
     case 'passer': {
-      // Rounded-wing passerine: smooth downstroke, clear elbow/wrist tuck & feather louvres on upstroke
-      const flap = Math.cos(theta); // +1 top -> -1 bottom -> +1 top
-      pose.foreFlap = flap * 0.72;
-      pose.foreSweep = Math.sin(theta) * 0.22;
-      pose.forePitch = lerp(-0.18, 0.52, upBlend);
-      pose.foreFold = Math.pow(upEnv, 0.95) * 0.78;
-      pose.featherGap = Math.pow(upEnv, 0.95) * 0.85;
-      pose.camber = lerp(0.45, 0.05, upBlend);
-      pose.wingTwist = lerp(-0.18, 0.22, upBlend);
-      pose.spanBend = Math.sin(theta) * 0.14;
-      pose.bodyHeave = -flap * 0.06;
-      pose.bodyPitch = -0.14 - Math.sin(theta) * 0.05;
-      pose.liftShare = lerp(0.92, 0.08, upBlend);
+      // Округле крило: на махові вгору лікоть і зап'ясток складаються (flexed-wing upstroke)
+      const slow = alt;
+      pose.fore = flapping(theta, {
+        flap: slow ? 0.95 : 0.7,
+        tilt: slow ? 0.45 : 0.22,
+        pitchDown: slow ? -6 : -5,
+        pitchUp: slow ? 45 : 16,
+        camberDown: 0.45,
+        camberUp: 0.1,
+        twist: 0.2,
+        bend: 0.14,
+        fold: slow ? 1.0 : 0.9,
+      });
+      pose.handCamber = pose.fore.camber;
+      pose.featherGap = upEnvelope(theta) * (slow ? 0.9 : 0.5);
+      pose.bodyHeave = -Math.cos(theta) * 0.05;
+      pose.bodyPitch = slow ? -0.45 : -0.12;
       return pose;
     }
 
     case 'columba': {
-      // Pointed-wing pigeon: visible carpal/elbow flex on upstroke while preserving partial outer lift
-      const flap = Math.cos(theta);
-      pose.foreFlap = flap * 0.75;
-      pose.foreSweep = Math.sin(theta) * 0.26;
-      pose.forePitch = lerp(-0.22, 0.28, upBlend);
-      pose.foreFold = Math.pow(upEnv, 0.95) * 0.52;
-      pose.featherGap = upEnv * 0.35;
-      pose.camber = lerp(0.42, 0.18, upBlend);
-      pose.wingTwist = lerp(-0.16, 0.14, upBlend);
-      pose.spanBend = Math.sin(theta) * 0.12;
-      pose.bodyHeave = -flap * 0.04;
-      pose.bodyPitch = -0.09 - Math.sin(theta) * 0.03;
-      pose.liftShare = lerp(0.72, 0.28, upBlend);
+      // Гостре крило: на малій швидкості — розворот кінчика (tip-reversal upstroke)
+      const slow = alt;
+      const env = upEnvelope(theta);
+      pose.fore = flapping(theta, {
+        flap: slow ? 0.9 : 0.68,
+        tilt: slow ? 0.5 : 0.2,
+        pitchDown: slow ? -5 : -10,
+        pitchUp: slow ? 30 : 18,
+        camberDown: 0.42,
+        camberUp: 0.14,
+        twist: 0.18,
+        bend: 0.12,
+        fold: slow ? 0.75 : 0.45,
+      });
+      pose.handPitch = slow ? env * 75 * DEG : env * 8 * DEG;
+      pose.handCamber = slow ? pose.fore.camber - env * 0.5 : pose.fore.camber;
+      pose.featherGap = env * (slow ? 0.6 : 0.2);
+      pose.bodyHeave = -Math.cos(theta) * 0.04;
+      pose.bodyPitch = slow ? -0.5 : -0.09;
       return pose;
     }
 
     case 'hummingbird': {
-      // Figure-8 horizontal stroke: rigid elbow/wrist, YET dynamic chordwise camber,
-      // asymmetric wrist/tip washout twist (upstroke > downstroke), and elastic tip bend!
-      const forwardFrac = 1 - smoothUpBlend(theta, 3.8);
-      pose.foreSweep = Math.cos(theta) * 0.88;
-      pose.foreFlap = Math.sin(theta * 2) * 0.26;
-      pose.forePitch = Math.sin(theta) * 1.05;
-      pose.foreFold = 0; // Never folds elbow/wrist
-      pose.camber = lerp(0.18, 0.42, forwardFrac); // Stronger positive camber on down/forward stroke
-      pose.wingTwist = Math.sin(theta) * 0.26 + upEnv * 0.16; // Abrupt washout twist increase on upstroke
-      pose.spanBend = Math.sin(theta) * 0.18; // Elastic feather tip lag
+      if (alt) {
+        // політ уперед: площина взмаху крутіша, зворотний хід майже розвантажений
+        pose.fore = flapping(theta, { flap: 0.85, tilt: 0.4, pitchDown: 16, pitchUp: 102, camberDown: 0.3, camberUp: 0, twist: 0.2, bend: 0.14 });
+        pose.bodyPitch = -0.3;
+        return pose;
+      }
+      pose.fore = hovering(theta, {
+        sweep: 1.0,
+        deviation: 0.16,
+        aoaDown: 42,
+        aoaUp: 7,
+        camber: 0.32,
+        twistDown: 0.14,
+        twistUp: 0.26,
+        bend: 0.16,
+      });
       pose.bodyHeave = Math.sin(theta * 2) * 0.015;
-      pose.bodyPitch = -1.06; // Nearly vertical upright hovering torso (~61 deg nose-up)
-      pose.liftShare = lerp(0.25, 0.75, forwardFrac);
+      pose.bodyPitch = -1.06;
       return pose;
     }
 
     case 'hawkmoth': {
-      // Macroglossum: high-frequency figure-8 with pronounced passive wing morphing:
-      // spanwise bending, nose-down washout twist (~15 deg), and dynamic chordwise camber
-      const forwardFrac = 1 - smoothUpBlend(theta, 3.8);
-      pose.foreSweep = Math.cos(theta) * 0.82;
-      pose.foreFlap = Math.sin(theta * 2) * 0.22;
-      pose.forePitch = Math.sin(theta) * 0.95;
-      pose.camber = lerp(0.24, 0.48, forwardFrac) * Math.abs(Math.sin(theta));
-      pose.wingTwist = Math.sin(theta) * 0.34; // ~15-20 deg spanwise torsion lag
-      pose.spanBend = Math.sin(theta) * 0.26 + Math.cos(theta * 2) * 0.06; // Inertial-elastic bend
-      pose.hindFlap = pose.foreFlap;
-      pose.hindSweep = pose.foreSweep;
-      pose.hindPitch = pose.forePitch;
+      if (alt) {
+        pose.fore = flapping(theta, { flap: 0.8, tilt: 0.5, pitchDown: 0, pitchUp: 78, camberDown: 0.34, camberUp: 0, twist: 0.22, bend: 0.18 });
+        pose.hind = { ...pose.fore };
+        pose.bodyPitch = -0.05;
+        return pose;
+      }
+      pose.fore = hovering(theta, {
+        sweep: 0.95,
+        deviation: 0.18,
+        aoaDown: 42,
+        aoaUp: 34,
+        camber: 0.4,
+        twistDown: 0.26,
+        twistUp: 0.3,
+        bend: 0.24,
+      });
+      pose.hind = { ...pose.fore };
       pose.bodyHeave = Math.sin(theta * 2) * 0.014;
       pose.bodyPitch = -0.35;
-      pose.liftShare = lerp(0.35, 0.65, forwardFrac);
       return pose;
     }
 
-    case 'bat': {
-      // Membrane over 4 digits (II-V), free thumb:
-      // Clear continuous elbow/wrist flex & extension between downstroke dome and mode-dependent upstroke
-      const flap = Math.cos(theta);
-      const highSpeed = mode === 'alt';
-      pose.foreFlap = flap * 0.68;
-      pose.foreSweep = Math.sin(theta) * (highSpeed ? 0.24 : 0.42);
-      if (!highSpeed) {
-        // Low speed: LEV + inverted supinated wing on upstroke supporting weight + elbow/wrist tuck
-        pose.forePitch = lerp(-0.24, 0.86, upBlend);
-        pose.foreFold = 0.06 + upEnv * 0.42;
-        pose.camber = lerp(0.68, 0.24, upBlend);
-        pose.wingTwist = lerp(-0.18, 0.28, upBlend);
-        pose.spanBend = Math.sin(theta) * 0.16;
-        pose.liftShare = lerp(0.8, 0.32, upBlend);
-      } else {
-        // High speed: handwing negative lift & strong wrist/elbow fold on upstroke, armwing positive
-        pose.forePitch = lerp(-0.26, 0.34, upBlend);
-        pose.foreFold = 0.06 + upEnv * 0.62;
-        pose.camber = lerp(0.62, -0.22, upBlend);
-        pose.wingTwist = lerp(-0.14, -0.32, upBlend);
-        pose.spanBend = Math.sin(theta) * 0.14;
-        pose.liftShare = lerp(0.8, 0.42, upBlend);
+    case 'bee':
+    case 'fly':
+    case 'strepsiptera': {
+      if (specimenId === 'bee' && alt) {
+        pose.fore = flapping(theta, { flap: 0.65, tilt: 0.55, pitchDown: 8, pitchUp: 66, camberDown: 0.22, camberUp: 0, twist: 0.2, bend: 0.1 });
+        pose.hind = { ...pose.fore };
+        pose.bodyPitch = 0.06;
+        return pose;
       }
-      pose.bodyHeave = -flap * 0.045;
-      pose.bodyPitch = highSpeed ? -0.10 : -0.26;
-      return pose;
-    }
-
-    case 'pterosaur': {
-      // Giant membrane on 4th finger: broad slow strokes, smooth actinofibril-stiffened flex
-      const flap = Math.cos(theta);
-      pose.foreFlap = flap * 0.48;
-      pose.foreSweep = Math.sin(theta) * 0.15;
-      pose.forePitch = lerp(-0.14, 0.18, upBlend);
-      pose.foreFold = upEnv * 0.12;
-      pose.camber = lerp(0.34, 0.16, upBlend);
-      pose.wingTwist = lerp(-0.08, 0.1, upBlend);
-      pose.spanBend = Math.sin(theta) * 0.1;
-      pose.bodyHeave = -flap * 0.035;
-      pose.bodyPitch = -0.06;
-      pose.liftShare = lerp(0.78, 0.22, upBlend);
-      return pose;
-    }
-
-    case 'dragonfly': {
-      // 4 independent wings: counter-phase (normal) or in-phase (acceleration)
-      const inPhase = mode === 'alt';
-      const hindTheta = inPhase ? theta : theta + Math.PI;
-      pose.foreFlap = Math.cos(theta) * 0.56;
-      pose.foreSweep = Math.sin(theta) * 0.24;
-      pose.forePitch = Math.sin(theta) * 0.58;
-      pose.hindFlap = Math.cos(hindTheta) * 0.58;
-      pose.hindSweep = Math.sin(hindTheta) * 0.24;
-      pose.hindPitch = Math.sin(hindTheta) * 0.58;
-      pose.camber = 0.22 + downEnv * 0.15;
-      pose.wingTwist = Math.sin(theta) * 0.16;
-      pose.spanBend = Math.sin(theta) * 0.12;
-      pose.bodyHeave = inPhase ? -Math.cos(theta) * 0.038 : -Math.cos(theta) * 0.01;
-      pose.bodyPitch = inPhase ? -0.14 : -0.04;
-      pose.liftShare = inPhase ? lerp(0.82, 0.18, upBlend) : 0.65;
-      return pose;
-    }
-
-    case 'bee': {
-      // Coupled fore + hind wings as single monoplane via hamuli
-      const coupledFlap = Math.sin(theta * 2) * 0.24;
-      const coupledSweep = Math.cos(theta) * 0.76;
-      const coupledPitch = Math.sin(theta) * 0.78;
-      pose.foreFlap = coupledFlap;
-      pose.foreSweep = coupledSweep;
-      pose.forePitch = coupledPitch;
-      pose.hindFlap = coupledFlap;
-      pose.hindSweep = coupledSweep;
-      pose.hindPitch = coupledPitch;
-      pose.camber = 0.2 + Math.abs(Math.sin(theta)) * 0.18;
-      pose.wingTwist = Math.sin(theta) * 0.2;
-      pose.spanBend = Math.sin(theta) * 0.14;
-      pose.bodyHeave = Math.sin(theta * 2) * 0.015;
-      pose.bodyPitch = -0.22;
-      pose.liftShare = lerp(0.38, 0.62, 1 - upBlend);
-      return pose;
-    }
-
-    case 'fly': {
-      // High-amplitude figure-8 forewings + 3D elliptical/curved gyroscopic rear halteres
-      pose.foreSweep = Math.cos(theta) * 0.8;
-      pose.foreFlap = Math.sin(theta * 2) * 0.28;
-      pose.forePitch = Math.sin(theta) * 0.92;
-      pose.camber = 0.22 + Math.abs(Math.sin(theta)) * 0.16;
-      pose.wingTwist = Math.sin(theta) * 0.22;
-      pose.spanBend = Math.sin(theta) * 0.14;
-      // 3D narrow elliptical / Lissajous gyroscopic haltere loop (counter-phase to wing)
-      pose.haltereAngle = -Math.cos(theta) * 0.72;
-      pose.haltereSweep = Math.sin(theta) * 0.22;
-      pose.haltereTwist = Math.sin(theta * 2) * 0.28;
-      pose.bodyHeave = Math.sin(theta * 2) * 0.012;
-      pose.bodyPitch = -0.18;
-      pose.liftShare = lerp(0.4, 0.6, 1 - upBlend);
+      const forward = alt && specimenId !== 'bee' ? FORWARD_SPECS[specimenId] : null;
+      const wing = forward ? flapping(theta, forward.wing) : hovering(theta, {
+        sweep: specimenId === 'bee' ? 0.8 : 1.05,
+        deviation: 0.16,
+        aoaDown: 45,
+        aoaUp: 40,
+        camber: 0.24,
+        twistDown: 0.18,
+        twistUp: 0.2,
+        bend: 0.12,
+      });
+      if (specimenId === 'strepsiptera') pose.hind = wing;
+      else pose.fore = wing;
+      if (specimenId === 'bee') pose.hind = { ...wing };
+      // Дзижчальця: плоский мах великої амплітуди у протифазі; коріолісові відхилення невидимі оком
+      else pose.haltereAngle = Math.cos(theta) * 1.2;
+      pose.bodyHeave = Math.sin(theta * 2) * 0.013;
+      pose.bodyPitch = forward ? forward.bodyPitch : -0.2;
       return pose;
     }
 
     case 'mosquito': {
-      // >800 Hz small-amplitude stroke (~40 deg sweep), sharp smooth rotation at ends + 3D haltere ellipse
-      pose.foreSweep = Math.cos(theta) * 0.34;
-      pose.foreFlap = Math.sin(theta * 2) * 0.08;
-      pose.forePitch = Math.tanh(Math.sin(theta) * 3.2) * 0.85;
-      pose.wingTwist = Math.sin(theta) * 0.15;
-      pose.haltereAngle = -Math.cos(theta) * 0.6;
-      pose.haltereSweep = Math.sin(theta * 2) * 0.16;
-      pose.haltereTwist = Math.sin(theta) * 0.35;
+      if (alt) {
+        pose.fore = flapping(theta, FORWARD_SPECS.mosquito.wing);
+        pose.haltereAngle = Math.cos(theta) * 1.0;
+        pose.bodyPitch = FORWARD_SPECS.mosquito.bodyPitch;
+        return pose;
+      }
+      pose.fore = hovering(theta, {
+        sweep: 20 * DEG, // повна амплітуда ≈ 40°
+        deviation: 0.05,
+        aoaDown: 45,
+        aoaUp: 42,
+        camber: 0.1,
+        twistDown: 0.12,
+        twistUp: 0.12,
+        bend: 0.05,
+        sharp: 3.5,
+      });
+      pose.haltereAngle = Math.cos(theta) * 1.0;
       pose.bodyHeave = Math.sin(theta * 2) * 0.006;
       pose.bodyPitch = -0.22;
-      pose.liftShare = 0.55 + 0.2 * Math.pow(Math.cos(theta), 2);
       return pose;
     }
 
-    case 'strepsiptera': {
-      // Mirror inversion of Diptera: anterior pseudohalteres in 3D oscillation, large fan hindwings fly
-      pose.haltereAngle = -Math.cos(theta) * 0.65;
-      pose.haltereSweep = Math.sin(theta) * 0.24;
-      pose.haltereTwist = Math.sin(theta * 2) * 0.24;
-      pose.hindSweep = Math.cos(theta) * 0.72;
-      pose.hindFlap = Math.sin(theta * 2) * 0.32;
-      pose.hindPitch = Math.sin(theta) * 0.82;
-      pose.camber = 0.28 * Math.abs(Math.sin(theta));
-      pose.wingTwist = Math.sin(theta) * 0.22;
-      pose.spanBend = Math.sin(theta) * 0.16;
-      pose.bodyHeave = Math.sin(theta * 2) * 0.014;
-      pose.bodyPitch = -0.16;
-      pose.liftShare = lerp(0.36, 0.64, 1 - upBlend);
+    case 'bat': {
+      // Відмінність від птаха: мах вниз і далеко вперед повністю розправленим крилом,
+      // мах вгору — крило підтягнуте до тіла (лікоть, зап'ясток, пальці складені) вгору-назад.
+      const fast = alt;
+      const env = upEnvelope(theta);
+      pose.fore = flapping(theta, {
+        flap: fast ? 0.7 : 0.92,
+        tilt: fast ? 0.3 : 0.72,
+        sweepMid: fast ? 0.06 : 0.14,
+        pitchDown: fast ? -10 : -4,
+        pitchUp: fast ? 18 : 48,
+        camberDown: 0.75,
+        camberUp: fast ? 0.3 : 0.12,
+        twist: fast ? 0.14 : 0.22,
+        bend: 0.16,
+        fold: fast ? 0.78 : 0.95,
+      });
+      // Мала швидкість: у кінці маху вгору кисть перевертається й «клацає» назад-угору.
+      // Крейсер: кисть пронована з від'ємним прогином, «рука» зберігає додатний.
+      const flick = Math.pow(Math.max(0, -Math.sin(theta - 0.6)), 2);
+      pose.handPitch = fast ? -env * 22 * DEG : (env * 25 + flick * 50) * DEG;
+      pose.handCamber = lerp(fast ? -0.45 : -0.25, 0.75, (1 + dir) / 2);
+      pose.bodyHeave = -Math.cos(theta) * 0.065;
+      pose.bodyPitch = fast ? -0.1 : -0.38;
+      return pose;
+    }
+
+    case 'pterosaur': {
+      pose.fore = flapping(theta, {
+        flap: 0.48,
+        tilt: 0.14,
+        pitchDown: -9,
+        pitchUp: 14,
+        camberDown: 0.34,
+        camberUp: 0.18,
+        twist: 0.12,
+        bend: 0.1,
+        fold: 0.15,
+      });
+      pose.bodyHeave = -Math.cos(theta) * 0.035;
+      pose.bodyPitch = -0.08;
+      return pose;
+    }
+
+    case 'dragonfly': {
+      // Похила площина взмаху (~60°): вниз-уперед із кутом атаки, вгору-назад майже ребром
+      const lead = (options.hindLeadDeg ?? DEFAULT_HIND_LEAD_DEG) * DEG;
+      const still = mode === 'alt' || mode === 'sideways';
+      const spec: FlapSpec = {
+        flap: 0.55,
+        // зависання: площина крутіше похилена, вагу тримає переважно хід униз
+        tilt: still ? 0.42 : 0.32,
+        pitchDown: still ? 20 : -8,
+        pitchUp: still ? 102 : 78,
+        camberDown: 0.3,
+        camberUp: -0.05,
+        twist: 0.16,
+        bend: 0.12,
+      };
+      pose.fore = flapping(theta, spec);
+      pose.hind = flapping(theta + lead, spec);
+      pose.bodyHeave = -(Math.cos(theta) + Math.cos(theta + lead)) * 0.018;
+      pose.bodyPitch = -0.06;
       return pose;
     }
 
     case 'butterfly': {
-      // Low frequency 5-20 Hz, large broad wings, smooth clap-and-peel at top
-      const flap = Math.cos(theta); // +1 at top clap (p=0)
-      pose.foreFlap = 0.36 + flap * 0.92;
-      pose.foreSweep = Math.sin(theta) * 0.2;
-      pose.forePitch = lerp(-0.22, 0.42, upBlend);
-      pose.hindFlap = pose.foreFlap * 0.96;
-      pose.hindSweep = pose.foreSweep;
-      pose.hindPitch = pose.forePitch;
-      pose.camber = lerp(0.38, 0.08, upBlend);
-      pose.wingTwist = lerp(-0.18, 0.24, upBlend);
-      pose.spanBend = Math.sin(theta) * 0.24; // Flexible wing peel deformation!
-      pose.bodyHeave = -flap * 0.095;
-      pose.bodyPitch = -0.28 + flap * 0.14;
-      pose.liftShare = lerp(0.75, 0.2, upBlend) + 0.2 * Math.pow(Math.max(0, flap), 4);
-      return pose;
-    }
-
-    case 'beetle': {
-      // Hard elytra spread wide & tilted as fixed/quasi-steady cambered glider wings (+~1/5 passive oscillation)
-      const hindFlap = Math.cos(theta) * 0.72;
-      pose.elytraSpread = 1.0; // Spread out laterally (~72 deg) like cambered glider wings
-      pose.elytraLift = 0.44; // Dihedral lift above hindwings
-      pose.elytraAttack = 0.28; // Nose-up positive glider incidence (~16 deg)
-      pose.elytraOsc = Math.cos(theta) * 0.14; // Passive ~1/5 of hindwing amplitude (0.72)
-      pose.hindFlap = hindFlap;
-      pose.hindSweep = Math.sin(theta) * 0.38;
-      pose.hindPitch = Math.sin(theta) * 0.65;
-      pose.camber = 0.28;
-      pose.wingTwist = Math.sin(theta) * 0.22;
-      pose.spanBend = Math.sin(theta) * 0.18;
-      pose.bodyHeave = -Math.cos(theta) * 0.03;
-      pose.bodyPitch = -0.38;
-      pose.liftShare = lerp(0.75, 0.25, upBlend);
-      return pose;
-    }
-
-    case 'cetonia': {
-      // Rose chafer: flies with CLOSED dorsal elytra, hindwings extend through lateral notches
-      pose.elytraSpread = 0.0;
-      pose.elytraLift = 0.02;
-      pose.elytraAttack = 0.0;
-      pose.elytraOsc = 0;
-      pose.hindFlap = Math.cos(theta) * 0.68;
-      pose.hindSweep = Math.sin(theta) * 0.42;
-      pose.hindPitch = Math.sin(theta) * 0.68;
-      pose.camber = 0.24;
-      pose.wingTwist = Math.sin(theta) * 0.2;
-      pose.spanBend = Math.sin(theta) * 0.16;
-      pose.bodyHeave = -Math.cos(theta) * 0.025;
-      pose.bodyPitch = -0.24;
-      pose.liftShare = lerp(0.72, 0.28, upBlend);
-      return pose;
-    }
-
-    case 'locust': {
-      // Real Orthoptera kinematics: hindwing LEADS forewing (+0.42 rad) and fans rearward (-Z),
-      // while forewing tegmina sweep gently forward (+Z) with strict non-collision clearance!
-      const flap = Math.cos(theta);
-      const hindTheta = theta + 0.42;
-      const hindUpBlend = smoothUpBlend(hindTheta, 4.0);
-      const hindUpEnv = smoothPos(-Math.sin(hindTheta), 0.12);
-      pose.foreFlap = flap * 0.44;
-      pose.foreSweep = -0.18 + Math.sin(theta) * 0.08;
-      pose.forePitch = lerp(-0.16, 0.22, upBlend);
-      pose.hindFlap = Math.cos(hindTheta) * 0.56;
-      pose.hindSweep = 0.08 + Math.sin(hindTheta) * 0.08;
-      pose.hindPitch = lerp(-0.18, 0.2, hindUpBlend);
-      pose.hindFold = hindUpEnv * 0.26;
-      pose.camber = lerp(0.76, 0.06, hindUpBlend); // Smooth umbrella camber on downstroke
-      pose.wingTwist = lerp(-0.12, 0.14, upBlend);
-      pose.spanBend = Math.sin(theta) * 0.1;
-      pose.bodyHeave = -flap * 0.035;
-      pose.bodyPitch = -0.12;
-      pose.liftShare = lerp(0.78, 0.22, upBlend);
-      return pose;
-    }
-
-    case 'earwig': {
-      // Tiny tegmina; large semicircular hindwing fan demonstrates smooth C1 bistable folding in alt mode
-      const foldDemo = mode === 'alt';
-      if (foldDemo) {
-        let foldCycle = 0;
-        if (p < 0.22) {
-          foldCycle = 1 - smoothstep01(p / 0.22);
-        } else if (p > 0.78) {
-          foldCycle = smoothstep01((p - 0.78) / 0.22);
-        }
-        const beatWindow =
-          smoothstep01((p - 0.2) / 0.1) * smoothstep01((0.8 - p) / 0.1);
-        const beatTheta = ((p - 0.22) / 0.56) * TWO_PI * 2;
-        pose.elytraSpread = (1 - foldCycle) * 0.85;
-        pose.elytraLift = 0.12 + (1 - foldCycle) * 0.42;
-        pose.elytraAttack = (1 - foldCycle) * 0.18;
-        pose.hindFold = foldCycle;
-        pose.hindFlap = 0.04 + beatWindow * Math.sin(beatTheta) * 0.48;
-        pose.hindPitch = beatWindow * Math.cos(beatTheta) * 0.35;
-        pose.bodyPitch = -0.08;
-        pose.liftShare = 0.05 + beatWindow * 0.65;
-        return pose;
-      }
-      pose.elytraSpread = 0.85;
-      pose.elytraLift = 0.52;
-      pose.elytraAttack = 0.18;
-      pose.elytraOsc = Math.cos(theta) * 0.08;
-      pose.hindFlap = Math.cos(theta) * 0.65;
-      pose.hindSweep = Math.sin(theta) * 0.32;
-      pose.hindPitch = Math.sin(theta) * 0.55;
-      pose.hindFold = 0;
-      pose.bodyHeave = -Math.cos(theta) * 0.025;
-      pose.bodyPitch = -0.18;
-      pose.liftShare = lerp(0.72, 0.28, upBlend);
+      // Хлопок угорі: крила стуляються спинними боками, утворюють «чашу» й викидають повітря назад
+      const clap = Math.pow(Math.max(0, Math.cos(theta)), 6);
+      pose.fore = flapping(theta, {
+        flap: 1.18,
+        flapMid: 0.46,
+        tilt: 0.16,
+        pitchDown: -16,
+        pitchUp: 48,
+        camberDown: 0.4,
+        camberUp: -0.45,
+        twist: 0.2,
+        bend: 0.24,
+      });
+      pose.fore.camber -= clap * 0.55;
+      pose.hind = { ...pose.fore, flap: pose.fore.flap * 0.98 };
+      pose.bodyHeave = -Math.cos(theta) * 0.095;
+      pose.bodyPitch = -0.34 - Math.sin(theta) * 0.22;
       return pose;
     }
 
     case 'thrips': {
-      // Clap-and-fling with bristled wings (ptilopterygy)
-      const flap = Math.cos(theta);
-      pose.foreFlap = 0.42 + flap * 0.96; // Claps smoothly near top (p=0)
-      pose.foreSweep = Math.sin(theta) * 0.25;
-      pose.forePitch = lerp(-0.3, 0.45, upBlend);
-      pose.hindFlap = pose.foreFlap * 0.92;
-      pose.hindSweep = pose.foreSweep;
-      pose.hindPitch = pose.forePitch;
-      pose.bodyHeave = -flap * 0.04;
-      pose.bodyPitch = -0.22;
-      pose.liftShare = 0.45 + 0.45 * Math.pow(Math.max(0, flap), 3);
+      // Clap-and-fling: спершу розходяться передні кромки, задні ще притиснуті
+      pose.fore = flapping(theta, {
+        flap: 1.12,
+        flapMid: 0.52,
+        tilt: 0.28,
+        pitchDown: -22,
+        pitchUp: 70,
+        camberDown: 0.1,
+        camberUp: -0.1,
+        twist: 0.2,
+        bend: 0.16,
+      });
+      pose.hind = { ...pose.fore, flap: pose.fore.flap * 0.98 };
+      pose.bodyHeave = -Math.cos(theta) * 0.04;
+      pose.bodyPitch = -0.2;
       return pose;
     }
 
     case 'ptiliidae': {
-      // Nature 2022: figure-8 bristled hindwings with claps ABOVE (p~0) and BELOW (p~0.5) body
-      pose.elytraSpread = 0.9;
-      pose.elytraLift = 0.68;
-      pose.elytraAttack = 0.22;
-      pose.elytraOsc = Math.cos(theta * 2) * 0.1;
-      pose.hindFlap = Math.cos(theta) * 1.18; // Dorsal (+1.18) and ventral (-1.18) claps
-      pose.hindSweep = Math.sin(theta * 2) * 0.48; // Wide figure-8 loop
-      pose.hindPitch = Math.sin(theta) * 0.95; // High angle of attack (~70-90 deg midstroke)
+      // Farisenkov et al. 2022: корпус вертикальний, хлопки за спиною та перед черевом,
+      // у кожному напівході — гребок плашмя вниз і повернення ребром угору
+      pose.hind = {
+        flap: -0.25 + 0.65 * Math.cos(theta * 2) + 0.16 * Math.sin(theta * 2),
+        sweep: -1.7 * Math.cos(theta),
+        pitch: periodicSpline([90, 2, 45, 70, 90, 178, 135, 110], p) * DEG,
+        camber: 0,
+        twist: 0,
+        bend: 0.1 * Math.sin(theta),
+        fold: 0,
+      };
+      // Надкрила: розмах ≈ 52°, закриваються на початку гребка, гасять тангаж тіла
+      pose.elytraSpread = 0.55;
+      pose.elytraLift = 0.65;
+      pose.elytraAttack = 0.15;
+      pose.elytraOsc = Math.cos(theta) * 26 * DEG;
+      pose.bodyHeave = Math.sin(theta * 2) * 0.02;
+      pose.bodyPitch = -1.0 - Math.sin(theta) * 0.1;
+      return pose;
+    }
+
+    case 'beetle':
+    case 'cetonia': {
+      pose.hind = flapping(theta, {
+        flap: 0.72,
+        tilt: 0.38,
+        pitchDown: -12,
+        pitchUp: 55,
+        camberDown: 0.3,
+        camberUp: -0.05,
+        twist: 0.22,
+        bend: 0.18,
+      });
+      const open = specimenId === 'beetle';
+      pose.elytraSpread = open ? 1 : 0;
+      pose.elytraLift = open ? 0.44 : 0.02;
+      pose.elytraAttack = open ? 0.28 : 0;
+      pose.elytraOsc = open ? Math.cos(theta) * 0.14 : 0;
+      pose.bodyHeave = -Math.cos(theta) * 0.028;
+      pose.bodyPitch = open ? -0.38 : -0.24;
+      return pose;
+    }
+
+    case 'locust': {
+      pose.fore = flapping(theta, {
+        flap: 0.44,
+        tilt: 0.1,
+        sweepMid: 0.18,
+        pitchDown: -12,
+        pitchUp: 22,
+        camberDown: 0.2,
+        camberUp: 0.08,
+        twist: 0.14,
+        bend: 0.1,
+      });
+      // задні крила випереджають передні
+      pose.hind = flapping(theta + 0.42, {
+        flap: 0.56,
+        tilt: 0.1,
+        sweepMid: -0.1,
+        pitchDown: -11,
+        pitchUp: 24,
+        camberDown: 0.76,
+        camberUp: 0.06,
+        twist: 0.14,
+        bend: 0.1,
+        fold: 0.28,
+      });
       pose.bodyHeave = -Math.cos(theta) * 0.035;
-      pose.bodyPitch = -0.34;
-      pose.liftShare = 0.6 + 0.25 * Math.pow(Math.cos(theta), 4);
+      pose.bodyPitch = -0.12;
+      return pose;
+    }
+
+    case 'earwig': {
+      if (alt) {
+        let foldCycle = 0;
+        if (p < 0.22) foldCycle = 1 - smoothstep01(p / 0.22);
+        else if (p > 0.78) foldCycle = smoothstep01((p - 0.78) / 0.22);
+        const beatWindow = smoothstep01((p - 0.2) / 0.1) * smoothstep01((0.8 - p) / 0.1);
+        const beat = ((p - 0.22) / 0.56) * TWO_PI * 2;
+        pose.elytraSpread = (1 - foldCycle) * 0.85;
+        pose.elytraLift = 0.12 + (1 - foldCycle) * 0.42;
+        pose.elytraAttack = (1 - foldCycle) * 0.18;
+        pose.hind.fold = foldCycle;
+        // складене віяло вкладається назад під надкрильця
+        pose.hind.sweep = -foldCycle * 1.45;
+        pose.hind.flap = 0.04 + beatWindow * Math.cos(beat) * 0.48;
+        pose.hind.pitch = -beatWindow * Math.sin(beat) * 0.35;
+        pose.bodyPitch = -0.08;
+        return pose;
+      }
+      pose.hind = flapping(theta, {
+        flap: 0.65,
+        tilt: 0.3,
+        pitchDown: -12,
+        pitchUp: 48,
+        camberDown: 0.3,
+        camberUp: 0,
+        twist: 0.18,
+        bend: 0.14,
+      });
+      pose.elytraSpread = 0.85;
+      pose.elytraLift = 0.52;
+      pose.elytraAttack = 0.18;
+      pose.elytraOsc = Math.cos(theta) * 0.08;
+      pose.bodyHeave = -Math.cos(theta) * 0.025;
+      pose.bodyPitch = -0.18;
       return pose;
     }
 
