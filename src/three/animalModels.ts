@@ -37,7 +37,7 @@ export interface MorphWingHandle {
   bendAmp: number;
   /** крило з віяльним полем, що гофрується (сарана) */
   pleat?: { leadFn: (x: number) => number };
-  origami?: { leadFn: (x: number) => number; hinge: number };
+  origami?: { leadFn: (x: number) => number; segments: number; span: number };
   /** пружна мембрана без жилкування (птерозавр): прогин найбільший у внутрішній частині, кінчик жорсткіший */
   membrane?: boolean;
   group: WingGroup;
@@ -407,21 +407,28 @@ function applyWingMorph(handle: MorphWingHandle, wing: WingState, camber: number
     let x = bx;
     let y = camberLift + bend + dyTwist + dyPleat;
     let z = bz + dzTwist + dzPleat;
-    // вуховертка (демонстрація): віяло гармошкою, потім поперечний згин і вкладання
+    // вуховертка: віяльна складка за хордою + кілька поперечних згинів «гармошкою»;
+    // парні відрізки перегортаються назад, непарні лишаються прямими, тому пачка не довша за один відрізок
     if (handle.origami && wing.fold > 0) {
       const f = wing.fold;
       const lead = handle.origami.leadFn(bx * handle.sideSign);
       z = lead - (lead - z) * (1 - 0.86 * f);
-      y += f * 0.035 * Math.sin(v * Math.PI * 10) * Math.min(1, u * 3);
-      const hinge = handle.origami.hinge;
-      let span = Math.abs(x);
-      if (span > hinge) {
-        const d = span - hinge;
-        const angle = f * Math.PI * 0.97;
-        span = hinge + d * Math.cos(angle);
-        y += d * Math.sin(angle) + 0.02 * f;
+      const { segments, span: fullSpan } = handle.origami;
+      const segLen = fullSpan / segments;
+      const s = Math.abs(x);
+      const k = Math.min(segments - 1, Math.floor(s / segLen));
+      const a = f * Math.PI;
+      let px = 0;
+      let py = 0;
+      for (let m = 0; m < k; m++) {
+        const th = m % 2 === 1 ? a : 0;
+        px += segLen * Math.cos(th);
+        py += segLen * Math.sin(th) + 0.004 * f;
       }
-      x = handle.sideSign * span * (1 - 0.42 * f);
+      const th = k % 2 === 1 ? a : 0;
+      const d = s - k * segLen;
+      y += py + d * Math.sin(th) + 0.004 * f * k;
+      x = handle.sideSign * (px + d * Math.cos(th));
     }
 
     arr[i * 3] = x;
@@ -775,6 +782,8 @@ function createLocustHindTexture(textures: THREE.Texture[]): THREE.CanvasTexture
  * а від ущільненої ділянки посередині переднього краю.
  */
 const EARWIG_SPAN = 1.12;
+const EARWIG_FOLD_SHIFT = 0.14;
+const EARWIG_FOLD_SHIFT_X = 0.068;
 const earwigLead = (u: number) =>
   piecewise(u, [[0, 0.03], [0.3, 0.07], [0.55, 0.085], [0.8, 0.055], [0.93, -0.02], [1, -0.14]]);
 const earwigTrail = (u: number) =>
@@ -2544,6 +2553,11 @@ export function buildAnimalRig(
     rightHindPivot = new THREE.Group();
     leftHindPivot.position.set(-0.1, 0.065, 0.05);
     rightHindPivot.position.set(0.1, 0.065, 0.05);
+    // вуховертка: складена пачка лягає під надкрила, тому основа крила зсувається вперед
+    if (isEarwig) for (const piv of [leftHindPivot, rightHindPivot]) {
+      piv.userData.foldShift = EARWIG_FOLD_SHIFT;
+      piv.userData.foldShiftX = EARWIG_FOLD_SHIFT_X;
+    }
     bodyGroup.add(leftHindPivot, rightHindPivot);
 
     if (isEarwig) {
@@ -2564,7 +2578,7 @@ export function buildAnimalRig(
           twistAmp: 0.5,
           bendAmp: 0.1,
         });
-        morphWings[morphWings.length - 1].origami = { leadFn: (x) => earwigLead(x / EARWIG_SPAN), hinge: EARWIG_SPAN * 0.5 };
+        morphWings[morphWings.length - 1].origami = { leadFn: (x) => earwigLead(x / EARWIG_SPAN), segments: 5, span: EARWIG_SPAN };
         (side === 1 ? rightHindPivot : leftHindPivot).add(new THREE.Mesh(geo, earMat));
       }
     } else {
@@ -2956,6 +2970,12 @@ export function poseAnimalRig(rig: AnimalRig, pose: WingPose, control: Control =
   setWing(rig.leftForeShoulder, -1, left.fore);
   setWing(rig.rightHindPivot, 1, right.hind);
   setWing(rig.leftHindPivot, -1, left.hind);
+  for (const [piv, w] of [[rig.rightHindPivot, right.hind], [rig.leftHindPivot, left.hind]] as const) {
+    if (piv?.userData.foldShift) {
+      piv.position.z = 0.05 + piv.userData.foldShift * w.fold;
+      piv.position.x = Math.sign(piv.position.x) * (0.1 - piv.userData.foldShiftX * w.fold);
+    }
+  }
 
   for (const w of rig.birdWings) poseBirdWing(w, own(w.side));
   for (const w of rig.batWings) updateBatWingGeometry(w, own(w.sideSign));

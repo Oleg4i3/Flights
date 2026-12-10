@@ -12,6 +12,7 @@ import type {
 } from './atlas/types';
 import { FlightViewport3D } from './components/FlightViewport3D';
 import { SpecimenPassport } from './components/SpecimenPassport';
+import { SoundButton } from './components/SoundButton';
 import { StageControlPanel, StageSpeciesPanel } from './components/StageOverlayHUD';
 import type { Disturbance } from './atlas/stability';
 import { MANEUVER_BEATS } from './atlas/motion';
@@ -198,6 +199,7 @@ export default function App() {
                   cameraPresetTrigger={cameraPresetTrigger}
                   onPhaseSync={handlePhaseSync}
                 />
+                <SoundButton specimenId={activeSpecimen.id} />
               </div>
 
               <StageControlPanel

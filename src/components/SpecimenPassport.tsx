@@ -3,6 +3,7 @@ import { L } from '../i18n';
 import { specimenWiki, Taxa, WikiLink } from './Taxa';
 import type { FlightTechnique, SpecimenConfig, StrokePhaseKind } from '../atlas/types';
 import { shortName } from './ConvergenceStrip';
+import { FunCard } from './FunCard';
 
 interface SpecimenPassportProps {
   technique: FlightTechnique;
@@ -64,6 +65,8 @@ export function SpecimenPassport({
           <p className="mt-2.5 text-sm leading-relaxed text-slate-700">{specimen.summaryUk}</p>
         </div>
       </div>
+
+      <FunCard specimen={specimen} />
 
       {/* 3-Phase Kinematics Legend Strip matching PDF */}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-3">

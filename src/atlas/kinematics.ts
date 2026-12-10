@@ -573,20 +573,19 @@ function bodyRelativePose(
 
     case 'earwig': {
       if (alt) {
-        let foldCycle = 0;
-        if (p < 0.22) foldCycle = 1 - smoothstep01(p / 0.22);
-        else if (p > 0.78) foldCycle = smoothstep01((p - 0.78) / 0.22);
-        const beatWindow = smoothstep01((p - 0.2) / 0.1) * smoothstep01((0.8 - p) / 0.1);
-        const beat = ((p - 0.22) / 0.56) * TWO_PI * 2;
-        pose.elytraSpread = (1 - foldCycle) * 0.85;
-        pose.elytraLift = 0.12 + (1 - foldCycle) * 0.42;
-        pose.elytraAttack = (1 - foldCycle) * 0.18;
+        // на землі: розкладання перед зльотом → розкрите віяло → складання після посадки (у польоті віяло розкрите)
+        const open = smoothstep01((p - 0.15) / 0.25) * (1 - smoothstep01((p - 0.6) / 0.25));
+        const foldCycle = 1 - open;
+        pose.elytraSpread = open * 0.85;
+        pose.elytraLift = 0.12 + open * 0.42;
+        pose.elytraAttack = open * 0.18;
         pose.hind.fold = foldCycle;
         // складене віяло вкладається назад під надкрильця
         pose.hind.sweep = -foldCycle * 1.45;
-        pose.hind.flap = 0.04 + beatWindow * Math.cos(beat) * 0.48;
-        pose.hind.pitch = -beatWindow * Math.sin(beat) * 0.35;
-        pose.bodyPitch = -0.08;
+        pose.hind.flap = 0.04;
+        pose.hind.pitch = 0;
+        pose.bodyHeave = -1.15; // комаха стоїть на землі
+        pose.bodyPitch = 0;
         return pose;
       }
       pose.hind = flapping(theta, {

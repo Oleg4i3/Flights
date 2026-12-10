@@ -62,7 +62,7 @@ export const ROLE_MANEUVER_EN: Record<string, Partial<Record<Organ, string>>> = 
     tail: 'The tail membrane controls pitch, the body rears up. A braking role is not proven.',
   },
   'dragonfly:turn': {
-    wing: 'The wings of the outer side flap wider, those of the inner side less; the difference in force turns the body. Peak load up to 9 g (from a popular source).',
+    wing: 'The wings of the outer side flap wider, those of the inner side less; the difference in force turns the body. In a loaded-flight test dragonflies (Pantala flavescens) produced a force of up to ≈4.3 body weights; in ordinary turns ≈1.5.',
     abdomen: 'The abdomen deflects toward the turn: it shifts mass and helps the turn.',
   },
   'dragonfly:sideways': { wing: 'Roll and different work of the left and right wings give a lateral force.' },
@@ -75,8 +75,8 @@ export const MODE_INFO_EN: Record<string, string> = {
   'bat:turn': 'A gentle banked turn with a radius of about three wingspans; the inner wing flaps closer to the body.',
   'bat:pivot':
     'A sharp turn: radius ≈ 0.1 wingspan, speed drops sharply (Hipposideros armiger measurements, 51 cm). The inner wing has larger amplitude, the tail membrane controls pitch.',
-  'dragonfly:turn': 'A 180° turn without losing speed: lateral load up to 9 g (from a popular source, not checked against a primary measurement).',
+  'dragonfly:turn': 'A 180° turn without losing speed: the model uses a nominal lateral load of 4.3 g: the measured limit of wing force in Pantala flavescens (≈1.5 body weights in ordinary turns).',
   'dragonfly:sideways': 'Sideways flight: roll and different work of the left and right wings. Hummingbirds and some flies can do it too.',
   'dragonfly:alt': 'Dragonfly hovering: the wings work in turn, the stroke plane is steeper.',
-  'earwig:alt': 'Folding the hind wing in several movements under the short tegmina.',
+  'earwig:alt': 'On the ground: unfolding before take-off and folding after landing. In flight the fan stays open. It folds without muscles, on resilin joints; unfolding has to be active. In the model: a fan fold plus several accordion cross-folds tuck the wing under the elytra.',
 };

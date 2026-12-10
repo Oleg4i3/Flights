@@ -37,8 +37,8 @@ export const FLIGHT_FACTS: Record<SpecimenId, FlightFacts> = {
 };
 
 export const G = 9.81;
-/** пікове перевантаження в повороті бабки */
-export const DRAGONFLY_TURN_G = 9;
+/** умовне пікове перевантаження в повороті моделі: виміряна межа сили крил Pantala flavescens ≈ 4,3 ваги тіла (JEB 2020) */
+export const DRAGONFLY_TURN_G = 4.3;
 
 const smooth = (t: number) => {
   const c = Math.max(0, Math.min(1, t));
@@ -57,7 +57,7 @@ export interface Motion {
 }
 
 /** Тривалість повторюваного маневру в помахах */
-export const MANEUVER_BEATS: Partial<Record<FlightModeOption, number>> = { turn: 16, pivot: 12, sideways: 16 };
+export const MANEUVER_BEATS: Partial<Record<FlightModeOption, number>> = { turn: 28, pivot: 12, sideways: 16 };
 
 /** курс у повторюваному розвороті на 180°: кожен цикл — ще пів-оберта */
 function uTurn(beats: number, period: number, start: number, length: number) {
@@ -158,6 +158,16 @@ export function getMotion(id: SpecimenId, mode: FlightModeOption, beats: number,
           ? L('Гальмування: тіло дибки, хвостова перетинка керує тангажем', 'Braking: the body rears up, the tail membrane controls pitch')
           : L('Підліт і вихід із розвороту', 'Approach and exit from the turn');
     return { vx: speed * Math.sin(course), vz: speed * Math.cos(course), heading, control: c, noteUk: note };
+  }
+
+  if (id === 'earwig' && mode === 'alt') {
+    return {
+      vx: 0,
+      vz: 0,
+      heading: 0,
+      control: null,
+      noteUk: L('На землі: у польоті віяло розкрите й не складається', 'On the ground: in flight the fan stays open and is not folded'),
+    };
   }
 
   const speed = mode === 'alt' && facts.altSpeed !== undefined ? facts.altSpeed : facts.speed;

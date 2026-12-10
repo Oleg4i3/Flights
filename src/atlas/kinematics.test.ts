@@ -236,14 +236,14 @@ test('forward and hover modes of hoverers and dragonfly push the right way', () 
   assert.ok(forces('dragonfly', 'alt').total.y > 0);
 });
 
-test('dragonfly sharp turn peaks at 9 g and reverses heading', () => {
+test('dragonfly sharp turn peaks at 4.3 g and reverses heading', () => {
   let peak = 0;
-  for (let b = 0; b < 16; b += 0.02) {
+  for (let b = 0; b < 28; b += 0.02) {
     const note = getMotion('dragonfly', 'turn', b, 35).noteUk;
     peak = Math.max(peak, Number(note.match(/([\d,]+) g/)![1].replace(',', '.')));
   }
-  assert.ok(Math.abs(peak - 9) < 0.15, `peak ${peak}`);
-  assert.ok(Math.abs(getMotion('dragonfly', 'turn', 15.9, 35).heading - Math.PI) < 1e-6);
+  assert.ok(Math.abs(peak - 4.3) < 0.15, `peak ${peak}`);
+  assert.ok(Math.abs(getMotion('dragonfly', 'turn', 27.9, 35).heading - Math.PI) < 1e-6);
 });
 
 test('bat pivot: inner wing works closer to the body, outer stays open, turn is tight', () => {

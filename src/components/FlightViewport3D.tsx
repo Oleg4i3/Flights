@@ -332,6 +332,8 @@ export function FlightViewport3D({
     let activeControl: ControlKind = 'off';
 
     let phase = stateRef.current.manualPhase;
+
+    let followY = 0; // камера слідує за тілом, коли воно опускається на землю (складання крила вуховертки)
     let lastScrubTrigger = stateRef.current.scrubTrigger;
     let lastTimestamp = performance.now();
     let lastUiSync = 0;
@@ -401,8 +403,8 @@ export function FlightViewport3D({
 
       if (isCameraTransitioning) {
         const targetCfg = CAMERA_PRESETS[cur.cameraPreset];
-        _targetPos.set(...targetCfg.pos);
-        _targetLook.set(...targetCfg.target);
+        _targetPos.set(targetCfg.pos[0], targetCfg.pos[1] + followY, targetCfg.pos[2]);
+        _targetLook.set(targetCfg.target[0], targetCfg.target[1] + followY, targetCfg.target[2]);
 
         const dampFactor = 1 - Math.exp(-7 * Math.max(dt, 0.016));
         camera.position.lerp(_targetPos, dampFactor);
@@ -426,6 +428,11 @@ export function FlightViewport3D({
       }
 
       const pose = getWingPose(activeSpecimen, phase, activeMode, { hindLeadDeg: activeLead });
+      const wantFollow = Math.abs(pose.bodyHeave) > 0.5 ? pose.bodyHeave * 0.55 : 0;
+      const nextFollow = followY + (wantFollow - followY) * (1 - Math.exp(-6 * Math.max(dt, 0.016)));
+      camera.position.y += nextFollow - followY;
+      controls.target.y += nextFollow - followY;
+      followY = nextFollow;
       const kind: ControlKind =
         activeSpecimen === 'bat' && activeMode === 'turn' ? 'turn' : MANEUVER_BEATS[activeMode] ? 'off' : cur.disturbance;
       if (kind !== activeControl) {
